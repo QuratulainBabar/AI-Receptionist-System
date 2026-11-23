@@ -6,7 +6,8 @@ export function getApiBaseUrl() {
   try {
     const url = new URL(raw);
     if (!url.hostname) return DEFAULT_API_URL;
-    return url.origin;
+    // Keep the path (e.g. "/backend" behind the Apache proxy); only drop trailing slashes.
+    return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
   } catch {
     return DEFAULT_API_URL;
   }
