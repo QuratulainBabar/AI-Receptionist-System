@@ -7,8 +7,9 @@ import type {
 } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/AppError.js";
-import { clinicTimeZone, formatClinicDate, formatClinicTime } from "../utils/clinic-time.js";
-import { digitsOnly, normalizePhone } from "../utils/phone.js";
+import { civilDateKey, clinicTimeZone, formatClinicDate, formatClinicTime } from "../utils/clinic-time.js";
+import { digitsOnly, isValidPatientPhone, normalizePhone, phoneKey, phonesMatch } from "../utils/phone.js";
+import { parseBloodGroup } from "../utils/patient-demographics.js";
 import { formatFileSize, formatRecordDate } from "./records.service.js";
 import {
   syncDoctorAppointmentInvoices,
@@ -18,13 +19,19 @@ import {
 import { excludeUnconfirmedVoiceHold } from "./appointments.service.js";
 import { buildPatientTimeline, type PatientTimelineEvent } from "./patient-chart.service.js";
 import { generateUniqueReference, hashPassword, toPrismaRole } from "./auth.helpers.js";
-import { findPatientByPhone } from "./patient-phone.service.js";
+import { findPatientByPhone, syncPatientPhoneIdentity } from "./patient-phone.service.js";
 import { logPatientActivity } from "./activity.service.js";
+import {
+  emptyish,
+  resolvedAppointmentReason,
+  resolvedPatientName,
+} from "./synthflow-fields.service.js";
 
 export type PublicDoctorPatient = {
   id: string;
   name: string;
   age: number | null;
+  bloodGroup: string;
   gender: string;
   reference: string;
   lastVisit: string;
@@ -46,6 +53,7 @@ export type PublicDoctorPatientFile = {
     patientName: string;
     date: string;
     time: string;
+    dateKey: string;
     duration: string;
     mode: "In clinic" | "Video call";
     reason: string;
@@ -153,8 +161,8 @@ function resolveCondition(
 
   const withReason = [...appointments]
     .sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime())
-    .find((appointment) => appointment.reason.trim());
-  if (withReason?.reason.trim()) return withReason.reason.trim();
+    .find((appointment) => !emptyish(appointment.reason));
+  if (withReason) return resolvedAppointmentReason(withReason.reason);
 
   return "General consultation";
 }
@@ -177,8 +185,9 @@ function toPublicPatient(row: PatientWithRelations): PublicDoctorPatient {
   const isPlaceholderEmail = email.toLowerCase().includes("@patients.receptionist.local");
   return {
     id: row.id,
-    name: row.fullName,
+    name: resolvedPatientName(row.fullName),
     age: row.medicalHistory?.age ?? null,
+    bloodGroup: row.medicalHistory?.bloodGroup?.trim() || "",
     gender: row.medicalHistory?.gender?.trim() || "—",
     reference: row.reference,
     lastVisit: resolveLastVisit(row.patientAppointments),
@@ -231,12 +240,13 @@ function toPublicAppointment(
     doctorName: row.doctorUser.fullName,
     speciality: row.specialtyName,
     patientId: row.patientId,
-    patientName: row.patient.fullName,
+    patientName: resolvedPatientName(row.patient.fullName),
     date: formatAppointmentDate(row.startsAt),
     time: formatAppointmentTime(row.startsAt),
+    dateKey: civilDateKey(row.startsAt),
     duration: `${row.durationMinutes} min`,
     mode: (row.mode === "VIDEO_CALL" ? "Video call" : "In clinic") as "In clinic" | "Video call",
-    reason: row.reason,
+    reason: resolvedAppointmentReason(row.reason),
     status: status as "confirmed" | "pending" | "completed" | "cancelled",
     clinic: row.clinic,
     fee: row.fee,
@@ -387,6 +397,7 @@ export async function createPatientForDoctor(
     phone: string;
     email?: string;
     age?: number | null;
+    bloodGroup?: string;
     gender?: string;
     condition?: string;
   },
@@ -399,12 +410,16 @@ export async function createPatientForDoctor(
   }
 
   const phone = normalizePhone(input.phone);
-  if (!phone || digitsOnly(phone).length < 10) {
+  if (!isValidPatientPhone(phone)) {
     throw new AppError(400, "Enter a valid phone number with at least 10 digits");
   }
 
   const gender = (input.gender ?? "").trim();
   const condition = (input.condition ?? "").trim();
+  const bloodGroup = parseBloodGroup(input.bloodGroup ?? "") ?? "";
+  if ((input.bloodGroup ?? "").trim() && !bloodGroup) {
+    throw new AppError(400, "Select a valid blood group");
+  }
   const age =
     typeof input.age === "number" && Number.isFinite(input.age) && input.age > 0
       ? Math.min(130, Math.round(input.age))
@@ -421,29 +436,34 @@ export async function createPatientForDoctor(
       ? [condition, ...(history?.conditions ?? []).filter((row) => row !== condition)]
       : (history?.conditions ?? []);
 
-    await prisma.patientMedicalHistory.upsert({
-      where: { userId: patient.id },
-      create: {
-        userId: patient.id,
-        phone,
-        age: age ?? undefined,
-        gender,
-        conditions: condition ? [condition] : [],
-      },
-      update: {
-        phone,
-        ...(age != null ? { age } : {}),
-        ...(gender ? { gender } : {}),
-        ...(condition ? { conditions: nextConditions } : {}),
-      },
-    });
+    await prisma.$transaction(async (tx) => {
+      await tx.patientMedicalHistory.upsert({
+        where: { userId: patient!.id },
+        create: {
+          userId: patient!.id,
+          phone,
+          age: age ?? undefined,
+          bloodGroup,
+          gender,
+          conditions: condition ? [condition] : [],
+        },
+        update: {
+          phone,
+          ...(age != null ? { age } : {}),
+          ...(bloodGroup ? { bloodGroup } : {}),
+          ...(gender ? { gender } : {}),
+          ...(condition ? { conditions: nextConditions } : {}),
+        },
+      });
 
-    patient = await prisma.user.update({
-      where: { id: patient.id },
-      data: {
-        fullName,
-        phone: patient.phone?.trim() ? patient.phone : phone,
-      },
+      patient = await tx.user.update({
+        where: { id: patient!.id },
+        data: {
+          fullName,
+          phone,
+        },
+      });
+      await syncPatientPhoneIdentity(patient.id, phone, tx);
     });
   } else {
     let email: string;
@@ -476,11 +496,13 @@ export async function createPatientForDoctor(
           userId: created.id,
           phone,
           age: age ?? undefined,
+          bloodGroup,
           gender,
           conditions: condition ? [condition] : [],
         },
       });
 
+      await syncPatientPhoneIdentity(created.id, phone, tx);
       return created;
     });
     createdNew = true;
@@ -530,6 +552,7 @@ export async function updatePatientForDoctor(
     phone: string;
     email?: string;
     age?: number | null;
+    bloodGroup?: string;
     gender?: string;
     condition?: string;
   },
@@ -554,12 +577,22 @@ export async function updatePatientForDoctor(
   }
 
   const phone = normalizePhone(input.phone);
-  if (!phone || digitsOnly(phone).length < 10) {
+  if (!isValidPatientPhone(phone)) {
     throw new AppError(400, "Enter a valid phone number with at least 10 digits");
+  }
+
+  const phoneOwner = await findPatientByPhone(phone, prisma, { includeInactive: true });
+  if (phoneOwner && phoneOwner.id !== patientId) {
+    throw new AppError(409, "Another patient already uses this phone number");
   }
 
   const gender = (input.gender ?? "").trim();
   const condition = (input.condition ?? "").trim();
+  const bloodGroupRaw = (input.bloodGroup ?? "").trim();
+  const bloodGroup = bloodGroupRaw ? parseBloodGroup(bloodGroupRaw) : "";
+  if (bloodGroupRaw && !bloodGroup) {
+    throw new AppError(400, "Select a valid blood group");
+  }
   const age =
     typeof input.age === "number" && Number.isFinite(input.age) && input.age > 0
       ? Math.min(130, Math.round(input.age))
@@ -598,18 +631,21 @@ export async function updatePatientForDoctor(
         userId: patientId,
         phone,
         age: age ?? undefined,
+        bloodGroup: bloodGroup || "",
         gender,
         conditions: condition ? [condition] : [],
       },
       update: {
         phone,
         age: age ?? null,
+        ...(input.bloodGroup !== undefined ? { bloodGroup: bloodGroup || "" } : {}),
         gender,
         ...(input.condition !== undefined
           ? { conditions: condition ? nextConditions : [] }
           : {}),
       },
     });
+    await syncPatientPhoneIdentity(patientId, phone, tx);
   });
 
   const full = await prisma.user.findUnique({
@@ -672,7 +708,37 @@ export async function listPatientsForDoctor(doctorUserId: string, q?: string) {
     orderBy: { fullName: "asc" },
   });
 
-  return patients
+  // Collapse same-phone duplicates in the list (keep oldest / preferred id).
+  // Do not merge records — report leftovers via scripts/report-duplicate-patients.ts.
+  const preferredByPhone = new Map<string, (typeof patients)[number]>();
+  const withoutPhone: typeof patients = [];
+
+  for (const patient of patients) {
+    const rawPhone = patient.medicalHistory?.phone || patient.phone || "";
+    const key = phoneKey(rawPhone);
+    if (!key) {
+      withoutPhone.push(patient);
+      continue;
+    }
+    // Group by last-10 so +1 / bare NANP formats collapse to one list row.
+    const groupKey = key.length >= 10 ? key.slice(-10) : key;
+    const current = preferredByPhone.get(groupKey);
+    if (!current) {
+      preferredByPhone.set(groupKey, patient);
+      continue;
+    }
+    const currentPhone = current.medicalHistory?.phone || current.phone;
+    if (
+      phonesMatch(rawPhone, currentPhone) &&
+      patient.createdAt.getTime() < current.createdAt.getTime()
+    ) {
+      preferredByPhone.set(groupKey, patient);
+    }
+  }
+
+  const deduped = [...preferredByPhone.values(), ...withoutPhone];
+
+  return deduped
     .map((patient) => toPublicPatient(patient))
     .filter((patient) => matchesQuery(patient, q ?? ""))
     .sort((a, b) => a.name.localeCompare(b.name));

@@ -124,7 +124,11 @@ function DoctorDetails() {
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {doctor.clinic}
-                  {doctor.location ? ` · ${doctor.location}` : ""}
+                  {doctor.clinicKnowledgeAddress
+                    ? ` · ${doctor.clinicKnowledgeAddress}`
+                    : doctor.location
+                      ? ` · ${doctor.location}`
+                      : ""}
                 </p>
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   <Badge tone="success">{doctor.rating} rating</Badge>
@@ -133,6 +137,16 @@ function DoctorDetails() {
                   <Badge tone="accent">Fee {doctor.fee}</Badge>
                   {doctor.consultationType ? <Badge>{doctor.consultationType}</Badge> : null}
                 </div>
+                {doctor.mapsDirectionsUrl ? (
+                  <a
+                    href={doctor.mapsDirectionsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-3 inline-flex text-[13px] font-semibold text-blue-700 hover:underline"
+                  >
+                    Get directions to clinic
+                  </a>
+                ) : null}
               </div>
             </div>
           </Panel>

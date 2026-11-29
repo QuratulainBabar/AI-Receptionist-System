@@ -280,6 +280,7 @@ const DOCTOR_NAV_MODULES: DoctorModule[] = [
   { id: "team", label: "Users", to: "/doctor/team", group: "" },
   { id: "availability", label: "Availability", to: "/doctor/availability", group: "" },
   { id: "patients", label: "Patient List", to: "/doctor/patients", group: "" },
+  { id: "calls", label: "Call History", to: "/doctor/voice-calls", group: "" },
   { id: "records", label: "Reports", to: "/doctor/records", group: "" },
   { id: "activity", label: "Activity History", to: "/doctor/activity", group: "" },
   { id: "subscription", label: "Plans", to: "/doctor/subscription", group: "" },
@@ -293,6 +294,7 @@ const CLINICAL_MODULE_IDS = new Set([
   "schedule",
   "notifications",
   "patients",
+  "calls",
   "records",
   "activity",
 ]);

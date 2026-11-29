@@ -135,6 +135,7 @@ export async function issueBookingOtp(input: {
     where: {
       patientId: input.patientId,
       status: "PENDING",
+      source: "AI_AGENT",
       slotId: { not: input.slotId },
     },
     select: { id: true },
@@ -148,7 +149,7 @@ export async function issueBookingOtp(input: {
       phone,
       usedAt: null,
       expiresAt: { gt: new Date() },
-      appointment: { status: "PENDING" },
+      appointment: { status: "PENDING", source: "AI_AGENT" },
     },
     orderBy: { createdAt: "desc" },
     include: { appointment: true },
@@ -177,7 +178,7 @@ export async function issueBookingOtp(input: {
 
   // Reuse or clear any PENDING hold already occupying this slot (avoids slotId unique crash).
   const slotHold = await prisma.appointment.findFirst({
-    where: { slotId: input.slotId, status: "PENDING" },
+    where: { slotId: input.slotId, status: "PENDING", source: "AI_AGENT" },
   });
   if (slotHold) {
     if (slotHold.patientId === input.patientId) {
@@ -249,7 +250,7 @@ async function findPendingOtpForPhones(phones: string[], opts?: { allowUsed?: bo
     where: {
       phone: { in: phones },
       ...(opts?.allowUsed ? {} : { usedAt: null }),
-      appointment: { status: "PENDING" },
+      appointment: { status: "PENDING", source: "AI_AGENT" },
     },
     orderBy: { createdAt: "desc" },
   });

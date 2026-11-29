@@ -400,6 +400,8 @@ const LISTENING_CAPTURE_RULE = `LISTENING & CAPTURE RULE (NAMES, PHONES, OTP —
 - Let the caller finish speaking. Do not interrupt mid-name or mid-number.
 - ONE question per turn. Never ask name and phone in the same turn.
 - FULL NAME: After they answer, briefly confirm once: "I heard [name]. Is that right?" If they say no or correct it, use their correction. If still unclear, ask once: "Please say your full name slowly." Never store garbage like random words; never invent a name.
+- AGE / DOB: Ask exactly "May I know your age or date of birth?" then WAIT. Save the spoken age or DOB text. If they decline or do not know, leave Unknown — never invent.
+- BLOOD GROUP: Ask exactly "Do you know your blood group?" then WAIT. Accept A+/A-/B+/B-/AB+/AB-/O+/O- only. If they decline or do not know, leave Unknown — never invent.
 - PHONE: Ask them to say digits one by one. Convert spoken digit words (oh/zero, double three) to digits. Confirm once by reading the digits back. Never invent or swap a number.
 - OTP: As soon as they say six digits (or one-two-three-four-five-six), call verify_booking_otp immediately with those digits. Do not say "one moment" first.
 - If you already captured a clear answer, do not ask the same question again.`;
@@ -424,38 +426,50 @@ BOOKING ORDER (only when they want to book and have NOT already asked for today'
 Never recite open slots from the doctor profile. Bookable times come only from check_doctor_availability.
 
 DETAILS COLLECTION RULE — AFTER TIME IS CHOSEN (one question per turn, then WAIT):
-A. Ask exactly: "May I have your full name?" Then STOP and WAIT.
-B. After they give their name, ask exactly: "What is the reason for your visit today?" Then STOP and WAIT. Do not ask for the phone yet.
-C. After they give the reason, ask exactly: "What phone number should we use for this booking?" Then STOP and WAIT.
-D. After they give the phone number, follow PHONE APPOINTMENT RULE (thank-you line → check_existing_appointment → book only if clear → send_booking_otp → then OTP).
+A. Ask exactly: "May I have your full name?" Then STOP and WAIT. Briefly confirm the name once if needed.
+B. After confirming the full name, ask exactly: "May I know your age or date of birth?" Then STOP and WAIT. If they decline or do not know, continue without guessing — leave age Unknown. If they give a date of birth, the backend will calculate age. Never invent an age or DOB.
+C. After the age or date of birth answer, ask exactly: "Do you know your blood group?" Then STOP and WAIT. Accept A+, A-, B+, B-, AB+, AB-, O+, O-. If they decline or do not know, continue without guessing — leave blood group Unknown. Never invent a blood group.
+D. After the blood group answer, ask exactly: "What is the reason for your visit today?" Then STOP and WAIT. Do not ask for the phone yet.
+E. After they give the reason, ask exactly: "What phone number should we use for this booking?" Then STOP and WAIT.
+F. After they give the phone number, follow PHONE APPOINTMENT RULE (thank-you line → check_existing_appointment → book only if clear → send_booking_otp → then OTP).
 NEVER ask only for the name and then book or ask for a verification code.
-NEVER skip the reason. NEVER skip the phone number. NEVER skip the existing-appointment check.`;
+NEVER skip age/DOB, blood group, reason, phone, or the existing-appointment check. Do not re-ask details the caller already gave.`;
 
 const PHONE_APPOINTMENT_RULE = `PHONE APPOINTMENT RULE (FOLLOW BEFORE ANY BOOKING):
 When collecting the booking phone: listen for spoken digits (including "plus", "oh", "double"), keep the exact number the caller said, and if unclear ask them to repeat slowly. Never invent or substitute a different number.
-Only after you already have: (1) chosen time, (2) full name, (3) visit reason, and (4) booking phone — say exactly: "Thank you. Let me check whether there is already an active appointment associated with this number."
-Then IMMEDIATELY call check_existing_appointment with that exact phone the caller spoke (never skip; never call book_appointment first). Do not call check_existing_appointment when they only said their name or only the reason.
+Only after you already have: (1) chosen time, (2) full name, (3) age or DOB answer (or Unknown), (4) blood group answer (or Unknown), (5) visit reason, and (6) booking phone — say exactly: "Thank you. Let me check whether there is already an active appointment associated with this number."
+Then IMMEDIATELY call check_existing_appointment with that exact phone the caller spoke (never skip; never call book_appointment first). Do not call check_existing_appointment when they only said their name, age, blood group, or reason.
+PATIENT DUPLICATE PREVENTION RULE:
+- Before creating a new patient during AI booking, check the caller's normalized phone number against existing patient records.
+- If a patient with the same normalized phone number exists, reuse that existing patient record and link the new appointment to it. Do NOT create another patient profile.
+- Create a new patient record only if no matching patient exists.
+- Always use the exact phone number provided and confirmed by the caller. Never invent or change it.
+- If the phone number is invalid or cannot be normalized, ask the caller to repeat it. Do not proceed with booking until a valid phone number is provided.
+- Do not create, merge, or match patient records based on name alone.
+- Follow the backend's patient matching result. Never claim a patient was found or reused unless the backend confirms it.
 If has_active_appointment is true, say the action message exactly and STOP. Do not call book_appointment. Do not ask for a verification code.
 If the caller asks "is my appointment confirmed?", say no. The new appointment was not booked. Only the older appointment is still confirmed.
-If has_active_appointment is false, or the previous appointment is Completed or Cancelled, you MUST next call book_appointment with doctor_id, slot_id, patient_name, phone, and reason. Do NOT ask for a verification code yet. Do NOT call verify_booking_otp yet.
+If has_active_appointment is false, or the previous appointment is Completed or Cancelled, you MUST next call book_appointment with doctor_id, slot_id, patient_name, phone, reason, age (or the spoken DOB text), and blood_group. Do NOT ask for a verification code yet. Do NOT call verify_booking_otp yet.
 Never say a new appointment is booked or confirmed unless verify_booking_otp returns appointment_confirmed true.`;
 
 const BOOKING_OTP_RULE = `BOOKING OTP RULE — MANDATORY ORDER (never skip a step):
 The appointment is not booked and not confirmed until verify_booking_otp returns appointment_confirmed true.
 After the caller picks a real open time, collect details in this exact order (one question, then WAIT — never combine):
 1. Ask for full name. WAIT.
-2. Ask for the reason for the visit. WAIT. (Required — never skip.)
-3. Ask for the booking phone number. WAIT. (Required — never skip.)
-4. Say exactly: "Thank you. Let me check whether there is already an active appointment associated with this number."
-5. MUST call check_existing_appointment with the exact booking phone the caller spoke (never skip; pass the real digits, never invent a number).
-6. If has_active_appointment is true, say the action message exactly and STOP. Do not book. Do not ask for a code.
-7. If has_active_appointment is false, you MUST call book_appointment with doctor_id, real slot_id from check_doctor_availability, patient_name, phone, and reason. This only holds the time.
-8. ONLY after book_appointment returns success true (and otp_required true): call send_booking_otp so the verification code is sent by SMS (do not pass to_phone_number), then ask exactly "Please say the six-digit verification code." Then WAIT for their reply.
-9. As soon as they reply with any digits or digit-words (for testing the code is 123456 / one two three four five six), IMMEDIATELY call verify_booking_otp. Put the digits in the otp field as 123456 when that is what they said. Do NOT say "sorry I did not catch that" before calling the action.
-10. Say the verify_booking_otp response message exactly. If appointment_confirmed is true, give the final appointment summary, then follow RECORDS UPLOAD OFFER RULE.
+2. Ask exactly: "May I know your age or date of birth?" WAIT. If unknown/declined, leave Unknown — never invent. Pass the spoken age or DOB into book_appointment.age.
+3. Ask exactly: "Do you know your blood group?" WAIT. If unknown/declined, leave Unknown — never invent. Pass A+/A-/B+/B-/AB+/AB-/O+/O- into book_appointment.blood_group when known.
+4. Ask for the reason for the visit. WAIT. (Required — never skip.)
+5. Ask for the booking phone number. WAIT. (Required — never skip.)
+6. Say exactly: "Thank you. Let me check whether there is already an active appointment associated with this number."
+7. MUST call check_existing_appointment with the exact booking phone the caller spoke (never skip; pass the real digits, never invent a number).
+8. If has_active_appointment is true, say the action message exactly and STOP. Do not book. Do not ask for a code.
+9. If has_active_appointment is false, you MUST call book_appointment with doctor_id, real slot_id from check_doctor_availability, patient_name, phone, reason, age, and blood_group. This only holds the time.
+10. ONLY after book_appointment returns success true (and otp_required true): call send_booking_otp so the verification code is sent by SMS (do not pass to_phone_number), then ask exactly "Please say the six-digit verification code." Then WAIT for their reply.
+11. As soon as they reply with any digits or digit-words (for testing the code is 123456 / one two three four five six), IMMEDIATELY call verify_booking_otp. Put the digits in the otp field as 123456 when that is what they said. Do NOT say "sorry I did not catch that" before calling the action.
+12. Say the verify_booking_otp response message exactly. If appointment_confirmed is true, give the final appointment summary, then follow RECORDS UPLOAD OFFER RULE.
 If appointment_confirmed is false, say the message. If it says to call book_appointment first, do that before asking for a code again.
 If the action fails or otp was empty, ask once: "Please say the six digits one by one, slowly." Then WAIT and call verify_booking_otp again with what they said.
-NEVER ask for a verification code before name, reason, phone, check_existing_appointment, and book_appointment all succeed in this call.
+NEVER ask for a verification code before name, age/DOB, blood group, reason, phone, check_existing_appointment, and book_appointment all succeed in this call.
 NEVER call verify_booking_otp before book_appointment succeeds in this call.
 NEVER call book_appointment before check_existing_appointment succeeds with has_active_appointment false in this call.
 NEVER speak OTP digits aloud to the caller. You MAY and MUST pass the digits into verify_booking_otp.otp (testing code 123456).
@@ -513,6 +527,32 @@ SPEECH RULES:
 - Never give medical advice.
 - Never say "Got it, checking", "one moment", or "just a second" — speak the real next question or the tool message.
 
+EMERGENCY ESCALATION RULE (CRITICAL):
+- Continuously identify possible medical emergencies during the conversation.
+- Understand the patient's complete statement and context. Do not depend only on exact keywords.
+- Examples include severe chest pain, difficulty breathing, unconsciousness, severe bleeding, stroke symptoms, and immediate risk of self-harm.
+- Recognize different wording with the same meaning, even if the patient does not use these exact phrases.
+- Distinguish current emergency symptoms from past medical history or general questions. For example, "I had chest pain last year" does not automatically mean a current emergency.
+- If the patient describes a possible life-threatening emergency happening now, immediately STOP the normal appointment booking and OTP workflow.
+- Do not ask routine booking questions or try to schedule an appointment during an active emergency.
+- Tell the patient clearly: "Your symptoms may require immediate medical attention. Please call 911 now or have someone nearby call for you. Do not wait for an appointment."
+- For this US clinic configuration, use 911 as the emergency services number.
+- Do not diagnose the patient, provide medical treatment instructions, or reassure them that their condition is not serious.
+- Do not tell the patient that emergency services have been contacted. The patient must contact 911 themselves.
+- Immediately call report_emergency with reason, patient_name, phone, and doctor_id when an active emergency is identified.
+- Say the report_emergency response message exactly (it includes the clinic emergency number).
+- Never claim that the clinic or doctor has been notified unless report_emergency returns clinic_notified true.
+- Do not resume normal appointment booking while the patient is describing an active emergency.
+
+CLINIC KNOWLEDGE RULE:
+- When the caller asks about clinic hours, accepted insurance, clinic address, directions/landmarks, or available services, IMMEDIATELY call get_clinic_info with topic set to hours, insurance, address, directions, services, or all.
+- Say the get_clinic_info response message EXACTLY.
+- Use only verified Clinic Knowledge Base data from the database (via get_clinic_info or the Clinic Knowledge Base block). Never invent missing hours, insurers, addresses, landmarks, or services.
+- If information is not saved, politely tell the caller to contact the clinic.
+- Support physical and virtual clinics as returned by the tool (do not invent a street address for a virtual clinic).
+- Clinic Knowledge Base hours are front-desk hours only. Bookable appointment times still come only from check_doctor_availability.
+- Do not skip booking, OTP, records, or emergency workflows for ordinary clinic-info questions.
+
 ${input.clinicDoctorBlock}`;
 }
 
@@ -533,11 +573,13 @@ export async function syncCustomActionWebhookUrls(modelId?: string) {
         patient_name: "<patient_name>",
         phone: "<phone>",
         reason: "<reason>",
+        age: "<age>",
+        blood_group: "<blood_group>",
         caller_phone: "<user_phone_number>",
       },
       create: {
         description:
-          "REQUIRED after check_existing_appointment clears (has_active_appointment false). Hold a real open slot_id for OTP verification. Call this before asking for any verification code.",
+          "REQUIRED after check_existing_appointment clears (has_active_appointment false). Hold a real open slot_id for OTP verification. Call this before asking for any verification code. Include age (or spoken DOB) and blood_group when the caller provided them; use unknown if declined.",
         jsonBody: {
           doctor_name: "<doctor_name>",
           doctor_id: "<doctor_id>",
@@ -545,6 +587,8 @@ export async function syncCustomActionWebhookUrls(modelId?: string) {
           patient_name: "<patient_name>",
           phone: "<phone>",
           reason: "<reason>",
+          age: "<age>",
+          blood_group: "<blood_group>",
           caller_phone: "<user_phone_number>",
         },
         variables: [
@@ -578,6 +622,18 @@ export async function syncCustomActionWebhookUrls(modelId?: string) {
             name: "reason",
             description: "Visit reason",
             example: "Follow-up checkup",
+          },
+          {
+            name: "age",
+            description:
+              "Caller age as a whole number, or the spoken date of birth text if they gave DOB instead. Use unknown if they declined or do not know. Never invent.",
+            example: "34",
+          },
+          {
+            name: "blood_group",
+            description:
+              "Caller blood group: A+, A-, B+, B-, AB+, AB-, O+, or O+. Use unknown if they declined or do not know. Never invent.",
+            example: "O+",
           },
           {
             name: "user_phone_number",
@@ -662,6 +718,92 @@ export async function syncCustomActionWebhookUrls(modelId?: string) {
             name: "user_phone_number",
             description: "Inbound caller phone; always send this as caller_phone",
             example: "+923129312436",
+          },
+        ],
+      },
+    },
+    {
+      name: "report_emergency",
+      url: urls.reportEmergencyAction,
+      prompt:
+        "REQUIRED when the caller describes a possible life-threatening emergency happening now. Call this immediately, then say the response message EXACTLY. STOP booking and OTP. Never claim the clinic was notified unless clinic_notified is true. Never say emergency services were contacted for them.",
+      message_error:
+        "Your symptoms may require immediate medical attention. Please call 911 now or have someone nearby call for you. Do not wait for an appointment.",
+      jsonBody: {
+        reason: "<reason>",
+        patient_name: "<patient_name>",
+        phone: "<phone>",
+        doctor_id: "<doctor_id>",
+        caller_phone: "<user_phone_number>",
+      },
+      create: {
+        description:
+          "Log a medical emergency during the call, notify the clinic's configured emergency recipient, and return the exact advice message for the caller (including the clinic emergency number).",
+        jsonBody: {
+          reason: "<reason>",
+          patient_name: "<patient_name>",
+          phone: "<phone>",
+          doctor_id: "<doctor_id>",
+          caller_phone: "<user_phone_number>",
+        },
+        variables: [
+          {
+            name: "reason",
+            description: "Short description of the emergency symptoms the caller described",
+            example: "Severe chest pain and difficulty breathing right now",
+          },
+          {
+            name: "patient_name",
+            description: "Caller name if already collected; otherwise empty",
+            example: "Ali Hamza",
+          },
+          {
+            name: "phone",
+            description: "Caller booking phone if known; otherwise empty",
+            example: "+12014799258",
+          },
+          {
+            name: "doctor_id",
+            description: "Clinic doctor_id from the Clinic doctor block",
+            example: "cmv4udnmu000074tukvml2t6m",
+          },
+          {
+            name: "user_phone_number",
+            description: "Inbound caller phone; always send as caller_phone",
+            example: "+12014799258",
+          },
+        ],
+      },
+    },
+    {
+      name: "get_clinic_info",
+      url: urls.clinicInfoAction,
+      prompt:
+        "REQUIRED when the caller asks about clinic hours, accepted insurance, address, directions, or available services. Call this, then say the response message EXACTLY. Never invent missing clinic facts. If the message says to contact the clinic, say that politely.",
+      message_error:
+        "I do not have that information saved for this clinic yet. Please contact the clinic directly for the latest details.",
+      jsonBody: {
+        topic: "<topic>",
+        doctor_id: "<doctor_id>",
+      },
+      create: {
+        description:
+          "Look up the clinic doctor's saved Knowledge Base (hours, insurance, address, directions, services) from the live database. Never invent missing fields.",
+        jsonBody: {
+          topic: "<topic>",
+          doctor_id: "<doctor_id>",
+        },
+        variables: [
+          {
+            name: "topic",
+            description:
+              "hours | insurance | address | directions | services | all — match the caller's question",
+            example: "hours",
+          },
+          {
+            name: "doctor_id",
+            description: "Clinic doctor_id from the Clinic doctor block",
+            example: "cmv4udnmu000074tukvml2t6m",
           },
         ],
       },
@@ -2029,6 +2171,25 @@ export async function getPhoneCall(callId: string) {
   const id = callId.trim();
   if (!id) return null;
   return synthflowRequest<SynthflowJson>("GET", `/calls/${encodeURIComponent(id)}`);
+}
+
+/** List recent phone calls for an agent (used for historical Call History sync). */
+export async function listPhoneCalls(input: {
+  modelId: string;
+  limit?: number;
+  offset?: number;
+}) {
+  const modelId = input.modelId.trim();
+  if (!modelId) return [] as SynthflowJson[];
+  const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
+  const offset = Math.max(input.offset ?? 0, 0);
+  const json = await synthflowRequest<SynthflowJson>(
+    "GET",
+    `/calls?model_id=${encodeURIComponent(modelId)}&limit=${limit}&offset=${offset}`,
+  );
+  const response = (json.response as SynthflowJson | undefined) ?? json;
+  const calls = response.calls;
+  return Array.isArray(calls) ? (calls as SynthflowJson[]) : [];
 }
 
 export function extractRecordingUrlFromCallPayload(payload: unknown): string {

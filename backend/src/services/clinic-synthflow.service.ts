@@ -19,9 +19,7 @@ import {
   listAssistantActionIds,
   pruneStaleActionIds,
   readCallStatus,
-  OTP_SMS_BODY,
   reconcileAssistantActions,
-  sendDirectSms,
   startOutboundVoiceCall,
   synthflowRequest,
   toSynthflowLanguage,
@@ -37,8 +35,13 @@ import {
   greetingWithOpeningLine,
 } from "./clinic-doctor.service.js";
 import { generateSlotsFromWeeklyHours } from "./doctor-availability.service.js";
+import {
+  formatClinicKnowledgePromptBlock,
+  getClinicKnowledgeBase,
+} from "./clinic-knowledge-base.service.js";
 
 const SETTINGS_ID = "default";
+const CLINIC_INFO_ACTION_NAME = "get_clinic_info";
 
 const APPOINTMENT_EXTRACTORS = [
   {
@@ -46,6 +49,20 @@ const APPOINTMENT_EXTRACTORS = [
     identifier: "patient_name",
     description: "What is the patient's full name?",
     examples: ["Maya Okonkwo", "Qurat ul Ain"],
+  },
+  {
+    kind: "OPEN_QUESTION" as const,
+    identifier: "age",
+    description:
+      "What age or date of birth did the patient give? Prefer a whole-number age, or keep the spoken DOB text. Answer unknown if they declined or do not know. Never invent.",
+    examples: ["34", "January 15 1990", "unknown"],
+  },
+  {
+    kind: "OPEN_QUESTION" as const,
+    identifier: "blood_group",
+    description:
+      "What blood group did the patient give? Only A+, A-, B+, B-, AB+, AB-, O+, O+. Answer unknown if they declined or do not know. Never invent.",
+    examples: ["O+", "A-", "unknown"],
   },
   {
     kind: "OPEN_QUESTION" as const,
@@ -119,7 +136,7 @@ CRITICAL RULES:
 - The first time check_doctor_availability returns open times, say its message (doctor experience, qualifications, and bio once, then the times). If you already shared the doctor profile on this call, say only spoken_slots.
 - One active appointment per mobile: if has_active_appointment is true, say the check_existing_appointment message and do not book again.
 - If asked about the doctor, answer from the Clinic doctor profile (specialty, experience, qualifications, clinic, fee, languages, and other listed details).
-- After the caller picks a time: ask full name → WAIT → ask reason for visit → WAIT → ask phone number → WAIT → say "Thank you. Let me check whether there is already an active appointment associated with this number." → check_existing_appointment → only if clear, book_appointment → send_booking_otp → ask for code → verify_booking_otp. Never ask only for the name. Never skip reason, phone, or the phone check.
+- After the caller picks a time: ask full name → WAIT → ask "May I know your age or date of birth?" → WAIT → ask "Do you know your blood group?" → WAIT → ask reason for visit → WAIT → ask phone number → WAIT → say "Thank you. Let me check whether there is already an active appointment associated with this number." → check_existing_appointment → only if clear, book_appointment (include age and blood_group) → send_booking_otp → ask for code → verify_booking_otp. Never invent age or blood group. Never ask only for the name. Never skip age/DOB, blood group, reason, phone, or the phone check.
 - Do not say the appointment is booked until verify_booking_otp returns appointment_confirmed true.
 
 Use the Clinic doctor profile and open slots injected on sync and on each call.`;
@@ -195,6 +212,15 @@ export async function buildDoctorsDirectoryKnowledge() {
   const list = (items: string[]) =>
     items.map((item) => item.trim()).filter(Boolean).join(", ") || "none";
 
+  const knowledgeBase = await getClinicKnowledgeBase(profile.doctorId).catch(() => null);
+  const knowledgeBaseBlock = knowledgeBase
+    ? formatClinicKnowledgePromptBlock(knowledgeBase)
+    : [
+        "## Clinic Knowledge Base",
+        "No Knowledge Base is available yet.",
+        "If asked about hours, insurance, address, directions, or services: call get_clinic_info, or tell the caller to contact the clinic. Never invent details.",
+      ].join("\n");
+
   return {
     doctorsCount: 1,
     clinicDoctorName: profile.doctorName,
@@ -228,9 +254,11 @@ export async function buildDoctorsDirectoryKnowledge() {
       "- If the caller asks about the doctor, answer from this block (specialty, experience, qualifications, certifications, expertise, languages, hospital, location, fee, consultation type/services, about).",
       "- When they say they want to book: reply immediately with only \"Which day would you like your appointment?\" Do not call any action yet.",
       "- Availability HARD RULE: speak ONLY what check_doctor_availability returns. Today → call with date today, say message exactly (it includes the doctor's experience, qualifications, and bio with the first open times; if you already shared the doctor profile on this call, say only spoken_slots). This week / which days → call with date empty, say message exactly. Named day → call with that date, say message exactly. Never invent Oct 26 or any day/time not in the tool response.",
-      "- After the caller picks a time: ask \"May I have your full name?\" WAIT. Then ask \"What is the reason for your visit today?\" WAIT. Then ask \"What phone number should we use for this booking?\" WAIT. Then say exactly \"Thank you. Let me check whether there is already an active appointment associated with this number.\" Then MUST call check_existing_appointment with that exact number. If has_active_appointment is true, say the message and stop — do not book and do not ask for a code. If clear (or prior visit Completed/Cancelled), call book_appointment with a real slot_id from check_doctor_availability, then call send_booking_otp so the verification code is sent by SMS. Only then ask for the six-digit verification code and call verify_booking_otp.",
-      "- Order after an open time: full name → visit reason → phone → check_existing_appointment → book_appointment → send_booking_otp → OTP. Never skip. Never go silent after the greeting when they say they want to book — say exactly \"Which day would you like your appointment?\"",
+      "- After the caller picks a time: ask \"May I have your full name?\" WAIT. Then ask exactly \"May I know your age or date of birth?\" WAIT. Then ask exactly \"Do you know your blood group?\" WAIT. Then ask \"What is the reason for your visit today?\" WAIT. Then ask \"What phone number should we use for this booking?\" WAIT. Then say exactly \"Thank you. Let me check whether there is already an active appointment associated with this number.\" Then MUST call check_existing_appointment with that exact number. If has_active_appointment is true, say the message and stop — do not book and do not ask for a code. If clear (or prior visit Completed/Cancelled), call book_appointment with a real slot_id from check_doctor_availability plus age and blood_group, then call send_booking_otp so the verification code is sent by SMS. Only then ask for the six-digit verification code and call verify_booking_otp.",
+      "- Order after an open time: full name → age/DOB → blood group → visit reason → phone → check_existing_appointment → book_appointment → send_booking_otp → OTP. Never invent age or blood group. Never skip. Never go silent after the greeting when they say they want to book — say exactly \"Which day would you like your appointment?\"",
       "- Never ask only for the name and skip reason/phone/check. Never say OTP digits aloud. Never ask for a verification code before book_appointment succeeds. Do not say the appointment is booked until verify_booking_otp returns appointment_confirmed true.",
+      "",
+      knowledgeBaseBlock,
     ].join("\n"),
   };
 }
@@ -280,6 +308,7 @@ async function buildCanonicalActionKeepList(preferredIds: string[]): Promise<str
     "verify_booking_otp",
     "send_booking_otp",
     "offer_records_upload",
+    CLINIC_INFO_ACTION_NAME,
     // Records links are emailed via offer_records_upload; send_records_upload_link and
     // deliver_records_upload_sms are outbound-records only — keep off inbound.
   ];
@@ -295,6 +324,86 @@ async function buildCanonicalActionKeepList(preferredIds: string[]): Promise<str
 }
 
 const AVAILABILITY_ACTION_NAME = "check_doctor_availability";
+
+async function ensureClinicInfoCustomAction(existingIds: string[]) {
+  const urls = synthflowWebhookUrls();
+  const jsonBody = {
+    topic: "<topic>",
+    doctor_id: "<doctor_id>",
+  };
+  const prompt =
+    "REQUIRED when the caller asks about clinic hours, accepted insurance, address, directions/landmarks, or available services. Call get_clinic_info, then say the response message EXACTLY. Never invent missing details. If the message says to contact the clinic, say that politely.";
+  let actionId = await findActionIdByName(CLINIC_INFO_ACTION_NAME);
+  if (actionId) {
+    await synthflowRequest("PUT", `/actions/${encodeURIComponent(actionId)}`, {
+      CUSTOM_ACTION: {
+        url: urls.clinicInfoAction,
+        description:
+          "Live Clinic Knowledge Base from My Clinic. Call for hours, insurance, address, directions, or services. Never invent missing clinic facts.",
+        json_body_stringified: JSON.stringify(jsonBody),
+        variables_during_the_call: [
+          {
+            name: "topic",
+            type: "string",
+            description:
+              "hours | insurance | address | directions | services | all — match what the caller asked",
+            example: "hours",
+          },
+          {
+            name: "doctor_id",
+            type: "string",
+            description: "Clinic doctor_id from the Clinic doctor block",
+            example: "cmv4udnmu000074tukvml2t6m",
+          },
+        ],
+        prompt,
+        message_error:
+          "I do not have that information saved for this clinic yet. Please contact the clinic directly for the latest details.",
+      },
+    }).catch((error) => {
+      console.warn(
+        "[synthflow] clinic info action refresh failed:",
+        error instanceof Error ? error.message : error,
+      );
+    });
+  }
+  if (!actionId) {
+    try {
+      const created = await createCustomAction({
+        name: CLINIC_INFO_ACTION_NAME,
+        description:
+          "Live Clinic Knowledge Base from My Clinic. Call for hours, insurance, address, directions, or services. Never invent missing clinic facts.",
+        url: urls.clinicInfoAction,
+        jsonBody,
+        variables: [
+          {
+            name: "topic",
+            description:
+              "hours | insurance | address | directions | services | all — match what the caller asked",
+            example: "hours",
+          },
+          {
+            name: "doctor_id",
+            description: "Clinic doctor_id from the Clinic doctor block",
+            example: "cmv4udnmu000074tukvml2t6m",
+          },
+        ],
+        prompt,
+        messageError:
+          "I do not have that information saved for this clinic yet. Please contact the clinic directly for the latest details.",
+      });
+      actionId = created.action_id;
+    } catch (error) {
+      console.warn(
+        "[synthflow] clinic info action create failed:",
+        error instanceof Error ? error.message : error,
+      );
+      actionId = await findActionIdByName(CLINIC_INFO_ACTION_NAME);
+    }
+  }
+  if (actionId && !existingIds.includes(actionId)) return [...existingIds, actionId];
+  return existingIds;
+}
 
 async function ensureAvailabilityCustomAction(existingIds: string[]) {
   const urls = synthflowWebhookUrls();
@@ -777,6 +886,7 @@ export async function createOrUpdateClinicSynthflowAgent(input?: {
       // (fields come from custom-action JSON bodies). Keep list stays booking tools only.
       actionIds = await ensureAvailabilityCustomAction(actionIds);
       actionIds = await ensureBookCustomAction(actionIds);
+      actionIds = await ensureClinicInfoCustomAction(actionIds);
       // Final prune in case create/find returned a bad id.
       actionIds = (await pruneStaleActionIds(actionIds)).living;
 
@@ -895,31 +1005,6 @@ export function queueDirectorySync(reason: string) {
 export async function resolveBootAgentId() {
   const settings = await prisma.clinicVoiceSettings.findUnique({ where: { id: SETTINGS_ID } });
   return settings?.synthflowAgentId || env.SYNTHFLOW_AGENT_ID || null;
-}
-
-/**
- * Admin demo: text the testing OTP (123456) to the fixed OTP number with no phone call,
- * through a Synthflow chat agent's SMS channel (voice agents cannot use /chat/outbound).
- */
-export async function sendDemoOtpSms() {
-  if (!isSynthflowConfigured()) {
-    throw new AppError(400, "SYNTHFLOW_API_KEY is not configured in backend/.env");
-  }
-  const chatAgentId = env.SYNTHFLOW_CHAT_AGENT_ID;
-  if (!chatAgentId) {
-    throw new AppError(
-      400,
-      "Set SYNTHFLOW_CHAT_AGENT_ID in backend/.env to a Synthflow chat agent with an SMS channel on the clinic number.",
-    );
-  }
-  const toPhone = normalizePhone(env.BOOKING_OTP_SMS_TO) || "+12014799258";
-  const sent = await sendDirectSms({ toPhone, body: OTP_SMS_BODY, agentId: chatAgentId });
-  if (!sent.ok) throw new AppError(502, sent.error);
-  return {
-    success: true as const,
-    toPhone,
-    message: `Demo code 123456 sent by SMS to ${toPhone}.`,
-  };
 }
 
 const testCallCooldownMs = 120_000;

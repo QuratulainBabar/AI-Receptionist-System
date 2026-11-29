@@ -42,6 +42,7 @@ import { Route as DoctorSettingsRouteImport } from './routes/doctor.settings'
 import { Route as DoctorSubscriptionRouteImport } from './routes/doctor.subscription'
 import { Route as DoctorSynthflowRouteImport } from './routes/doctor.synthflow'
 import { Route as DoctorTeamRouteImport } from './routes/doctor.team'
+import { Route as DoctorVoiceCallsRouteImport } from './routes/doctor.voice-calls'
 import { Route as InvoiceCompleteRouteImport } from './routes/invoice.complete'
 import { Route as PatientIndexRouteImport } from './routes/patient.index'
 import { Route as PatientActivityRouteImport } from './routes/patient.activity'
@@ -64,6 +65,7 @@ import { Route as DoctorAppointmentsFollowUpsRouteImport } from './routes/doctor
 import { Route as DoctorAppointmentsNewRouteImport } from './routes/doctor.appointments.new'
 import { Route as DoctorAppointmentsPendingRouteImport } from './routes/doctor.appointments.pending'
 import { Route as DoctorPatientsPatientIdRouteImport } from './routes/doctor.patients.$patientId'
+import { Route as DoctorVoiceCallsCallIdRouteImport } from './routes/doctor.voice-calls.$callId'
 import { Route as PatientAppointmentsAppointmentIdRouteImport } from './routes/patient.appointments.$appointmentId'
 import { Route as PatientDoctorsDoctorIdRouteImport } from './routes/patient.doctors.$doctorId'
 
@@ -232,6 +234,11 @@ const DoctorTeamRoute = DoctorTeamRouteImport.update({
   path: '/team',
   getParentRoute: () => DoctorRoute,
 } as any)
+const DoctorVoiceCallsRoute = DoctorVoiceCallsRouteImport.update({
+  id: '/voice-calls',
+  path: '/voice-calls',
+  getParentRoute: () => DoctorRoute,
+} as any)
 const InvoiceCompleteRoute = InvoiceCompleteRouteImport.update({
   id: '/invoice/complete',
   path: '/invoice/complete',
@@ -348,6 +355,11 @@ const DoctorPatientsPatientIdRoute = DoctorPatientsPatientIdRouteImport.update({
   path: '/$patientId',
   getParentRoute: () => DoctorPatientsRoute,
 } as any)
+const DoctorVoiceCallsCallIdRoute = DoctorVoiceCallsCallIdRouteImport.update({
+  id: '/$callId',
+  path: '/$callId',
+  getParentRoute: () => DoctorVoiceCallsRoute,
+} as any)
 const PatientAppointmentsAppointmentIdRoute =
   PatientAppointmentsAppointmentIdRouteImport.update({
     id: '/$appointmentId',
@@ -392,6 +404,7 @@ export interface FileRoutesByFullPath {
   '/doctor/subscription': typeof DoctorSubscriptionRoute
   '/doctor/synthflow': typeof DoctorSynthflowRoute
   '/doctor/team': typeof DoctorTeamRoute
+  '/doctor/voice-calls': typeof DoctorVoiceCallsRouteWithChildren
   '/invoice/complete': typeof InvoiceCompleteRoute
   '/patient/activity': typeof PatientActivityRoute
   '/patient/appointments': typeof PatientAppointmentsRouteWithChildren
@@ -415,6 +428,7 @@ export interface FileRoutesByFullPath {
   '/doctor/appointments/new': typeof DoctorAppointmentsNewRoute
   '/doctor/appointments/pending': typeof DoctorAppointmentsPendingRoute
   '/doctor/patients/$patientId': typeof DoctorPatientsPatientIdRoute
+  '/doctor/voice-calls/$callId': typeof DoctorVoiceCallsCallIdRoute
   '/patient/appointments/$appointmentId': typeof PatientAppointmentsAppointmentIdRoute
   '/patient/doctors/$doctorId': typeof PatientDoctorsDoctorIdRoute
   '/doctor/appointments/': typeof DoctorAppointmentsIndexRoute
@@ -447,6 +461,7 @@ export interface FileRoutesByTo {
   '/doctor/subscription': typeof DoctorSubscriptionRoute
   '/doctor/synthflow': typeof DoctorSynthflowRoute
   '/doctor/team': typeof DoctorTeamRoute
+  '/doctor/voice-calls': typeof DoctorVoiceCallsRouteWithChildren
   '/invoice/complete': typeof InvoiceCompleteRoute
   '/patient/activity': typeof PatientActivityRoute
   '/patient/appointments': typeof PatientAppointmentsRouteWithChildren
@@ -470,6 +485,7 @@ export interface FileRoutesByTo {
   '/doctor/appointments/new': typeof DoctorAppointmentsNewRoute
   '/doctor/appointments/pending': typeof DoctorAppointmentsPendingRoute
   '/doctor/patients/$patientId': typeof DoctorPatientsPatientIdRoute
+  '/doctor/voice-calls/$callId': typeof DoctorVoiceCallsCallIdRoute
   '/patient/appointments/$appointmentId': typeof PatientAppointmentsAppointmentIdRoute
   '/patient/doctors/$doctorId': typeof PatientDoctorsDoctorIdRoute
   '/doctor/appointments': typeof DoctorAppointmentsIndexRoute
@@ -507,6 +523,7 @@ export interface FileRoutesById {
   '/doctor/subscription': typeof DoctorSubscriptionRoute
   '/doctor/synthflow': typeof DoctorSynthflowRoute
   '/doctor/team': typeof DoctorTeamRoute
+  '/doctor/voice-calls': typeof DoctorVoiceCallsRouteWithChildren
   '/invoice/complete': typeof InvoiceCompleteRoute
   '/patient/activity': typeof PatientActivityRoute
   '/patient/appointments': typeof PatientAppointmentsRouteWithChildren
@@ -530,6 +547,7 @@ export interface FileRoutesById {
   '/doctor/appointments/new': typeof DoctorAppointmentsNewRoute
   '/doctor/appointments/pending': typeof DoctorAppointmentsPendingRoute
   '/doctor/patients/$patientId': typeof DoctorPatientsPatientIdRoute
+  '/doctor/voice-calls/$callId': typeof DoctorVoiceCallsCallIdRoute
   '/patient/appointments/$appointmentId': typeof PatientAppointmentsAppointmentIdRoute
   '/patient/doctors/$doctorId': typeof PatientDoctorsDoctorIdRoute
   '/doctor/appointments/': typeof DoctorAppointmentsIndexRoute
@@ -568,6 +586,7 @@ export interface FileRouteTypes {
     | '/doctor/subscription'
     | '/doctor/synthflow'
     | '/doctor/team'
+    | '/doctor/voice-calls'
     | '/invoice/complete'
     | '/patient/activity'
     | '/patient/appointments'
@@ -591,6 +610,7 @@ export interface FileRouteTypes {
     | '/doctor/appointments/new'
     | '/doctor/appointments/pending'
     | '/doctor/patients/$patientId'
+    | '/doctor/voice-calls/$callId'
     | '/patient/appointments/$appointmentId'
     | '/patient/doctors/$doctorId'
     | '/doctor/appointments/'
@@ -623,6 +643,7 @@ export interface FileRouteTypes {
     | '/doctor/subscription'
     | '/doctor/synthflow'
     | '/doctor/team'
+    | '/doctor/voice-calls'
     | '/invoice/complete'
     | '/patient/activity'
     | '/patient/appointments'
@@ -646,6 +667,7 @@ export interface FileRouteTypes {
     | '/doctor/appointments/new'
     | '/doctor/appointments/pending'
     | '/doctor/patients/$patientId'
+    | '/doctor/voice-calls/$callId'
     | '/patient/appointments/$appointmentId'
     | '/patient/doctors/$doctorId'
     | '/doctor/appointments'
@@ -682,6 +704,7 @@ export interface FileRouteTypes {
     | '/doctor/subscription'
     | '/doctor/synthflow'
     | '/doctor/team'
+    | '/doctor/voice-calls'
     | '/invoice/complete'
     | '/patient/activity'
     | '/patient/appointments'
@@ -705,6 +728,7 @@ export interface FileRouteTypes {
     | '/doctor/appointments/new'
     | '/doctor/appointments/pending'
     | '/doctor/patients/$patientId'
+    | '/doctor/voice-calls/$callId'
     | '/patient/appointments/$appointmentId'
     | '/patient/doctors/$doctorId'
     | '/doctor/appointments/'
@@ -956,6 +980,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DoctorTeamRouteImport
       parentRoute: typeof DoctorRoute
     }
+    '/doctor/voice-calls': {
+      id: '/doctor/voice-calls'
+      path: '/voice-calls'
+      fullPath: '/doctor/voice-calls'
+      preLoaderRoute: typeof DoctorVoiceCallsRouteImport
+      parentRoute: typeof DoctorRoute
+    }
     '/invoice/complete': {
       id: '/invoice/complete'
       path: '/invoice/complete'
@@ -1110,6 +1141,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DoctorPatientsPatientIdRouteImport
       parentRoute: typeof DoctorPatientsRoute
     }
+    '/doctor/voice-calls/$callId': {
+      id: '/doctor/voice-calls/$callId'
+      path: '/$callId'
+      fullPath: '/doctor/voice-calls/$callId'
+      preLoaderRoute: typeof DoctorVoiceCallsCallIdRouteImport
+      parentRoute: typeof DoctorVoiceCallsRoute
+    }
     '/patient/appointments/$appointmentId': {
       id: '/patient/appointments/$appointmentId'
       path: '/$appointmentId'
@@ -1223,6 +1261,17 @@ const DoctorPatientsRouteWithChildren = DoctorPatientsRoute._addFileChildren(
   DoctorPatientsRouteChildren,
 )
 
+interface DoctorVoiceCallsRouteChildren {
+  DoctorVoiceCallsCallIdRoute: typeof DoctorVoiceCallsCallIdRoute
+}
+
+const DoctorVoiceCallsRouteChildren: DoctorVoiceCallsRouteChildren = {
+  DoctorVoiceCallsCallIdRoute: DoctorVoiceCallsCallIdRoute,
+}
+
+const DoctorVoiceCallsRouteWithChildren =
+  DoctorVoiceCallsRoute._addFileChildren(DoctorVoiceCallsRouteChildren)
+
 interface DoctorRouteChildren {
   DoctorActivityRoute: typeof DoctorActivityRoute
   DoctorAppointmentsRoute: typeof DoctorAppointmentsRouteWithChildren
@@ -1238,6 +1287,7 @@ interface DoctorRouteChildren {
   DoctorSubscriptionRoute: typeof DoctorSubscriptionRoute
   DoctorSynthflowRoute: typeof DoctorSynthflowRoute
   DoctorTeamRoute: typeof DoctorTeamRoute
+  DoctorVoiceCallsRoute: typeof DoctorVoiceCallsRouteWithChildren
   DoctorIndexRoute: typeof DoctorIndexRoute
 }
 
@@ -1256,6 +1306,7 @@ const DoctorRouteChildren: DoctorRouteChildren = {
   DoctorSubscriptionRoute: DoctorSubscriptionRoute,
   DoctorSynthflowRoute: DoctorSynthflowRoute,
   DoctorTeamRoute: DoctorTeamRoute,
+  DoctorVoiceCallsRoute: DoctorVoiceCallsRouteWithChildren,
   DoctorIndexRoute: DoctorIndexRoute,
 }
 

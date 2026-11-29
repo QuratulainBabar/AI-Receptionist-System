@@ -21,6 +21,7 @@ const CLINICAL_PREFIXES = [
   "/doctor/schedule",
   "/doctor/notifications",
   "/doctor/patients",
+  "/doctor/voice-calls",
   "/doctor/records",
   "/doctor/activity",
   "/doctor/team",

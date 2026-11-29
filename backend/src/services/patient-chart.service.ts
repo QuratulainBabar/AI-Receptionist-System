@@ -1,6 +1,7 @@
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/AppError.js";
 import { formatClinicDate, formatClinicTime } from "../utils/clinic-time.js";
+import { resolvedAppointmentReason } from "./synthflow-fields.service.js";
 
 export type PatientTimelineKind =
   | "visit"
@@ -192,7 +193,7 @@ export async function buildPatientTimeline(doctorUserId: string, patientId: stri
       title: followUp ? `Follow-up ${reference}` : `Visit ${reference}`,
       detail: [
         `${when.timeLabel} · ${mode}`,
-        appointment.reason.trim() ? appointment.reason.trim() : "",
+        resolvedAppointmentReason(appointment.reason),
         followUp && appointment.followUpOf?.reference
           ? `Follow-up of ${appointment.followUpOf.reference}`
           : "",
@@ -206,27 +207,22 @@ export async function buildPatientTimeline(doctorUserId: string, patientId: stri
       recordId: null,
     });
 
-    const statusRows = appointment.statusEvents.length
-      ? appointment.statusEvents
-      : [
-          {
-            id: `current-${appointment.id}`,
-            fromStatus: "",
-            toStatus: appointment.status,
-            occurredAt: appointment.updatedAt,
-          },
-        ];
-
-    for (const row of statusRows) {
+    // Only real status *transitions* (pending→confirmed, confirmed→completed, …).
+    // Initial booking snapshots use fromStatus="" and occurredAt=createdAt, which
+    // opened a second calendar day (e.g. Thu 10:54 PM) next to the visit slot
+    // (Fri 8:00 PM) and looked like a timezone bug for the same APT reference.
+    // Current status already appears on the visit card.
+    for (const row of appointment.statusEvents) {
+      if (!row.fromStatus?.trim()) continue;
       const at = stamp(row.occurredAt);
       const to = statusLabel(row.toStatus);
-      const from = row.fromStatus ? statusLabel(row.fromStatus) : "";
+      const from = statusLabel(row.fromStatus);
       events.push({
         id: `status-${row.id}`,
         kind: "status",
         ...at,
-        title: from ? `${reference} changed from ${from} to ${to}` : `${reference} status is ${to}`,
-        detail: from ? `Previous status ${from}.` : "Recorded from the current appointment status.",
+        title: `${reference} changed from ${from} to ${to}`,
+        detail: `Previous status ${from}.`,
         appointmentId: appointment.id,
         appointmentReference: reference,
         status: to,

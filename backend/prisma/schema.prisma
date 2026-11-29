@@ -41,6 +41,11 @@ enum AppointmentMode {
   VIDEO_CALL
 }
 
+enum AppointmentSource {
+  AI_AGENT
+  MANUAL
+}
+
 enum MessageChannel {
   EMAIL
   SMS
@@ -105,6 +110,12 @@ enum SubscriptionStatus {
   EXPIRED
 }
 
+enum EmergencyEscalationStatus {
+  DETECTED
+  NOTIFIED
+  NOTIFICATION_FAILED
+}
+
 model User {
   id           String   @id @default(cuid())
   email        String   @unique
@@ -141,10 +152,34 @@ model User {
   doctorPrescriptions   DoctorPrescription[] @relation("DoctorPrescriptions")
   ownedClinicMembers    ClinicTeamMember[] @relation("ClinicTeamOwner")
   clinicMemberships     ClinicTeamMember[] @relation("ClinicTeamMemberUser")
+  /** Canonical patient phone identity used to prevent duplicate PATIENT users. */
+  patientPhoneIdentity  PatientPhoneIdentity?
+  clinicEmergencyEscalations EmergencyEscalation[] @relation("ClinicEmergencyEscalations")
+  patientEmergencyEscalations EmergencyEscalation[] @relation("PatientEmergencyEscalations")
+  emergencyAlertRecipients    EmergencyEscalation[] @relation("EmergencyAlertRecipients")
+  clinicKnowledgeBase         ClinicKnowledgeBase?
 
   @@index([role])
   @@index([isActive])
+  @@index([phone])
   @@map("users")
+}
+
+/**
+ * One normalized phone → one patient. phoneKey is digits from normalizePhone
+ * (e.g. 15551234567). Empty phones are not stored here.
+ */
+model PatientPhoneIdentity {
+  id               String   @id @default(cuid())
+  phoneKey         String   @unique
+  normalizedPhone  String
+  userId           String   @unique
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([normalizedPhone])
+  @@map("patient_phone_identities")
 }
 
 model PasswordResetToken {
@@ -195,6 +230,12 @@ model DoctorProfile {
   phone             String   @default("")
   /** Which patient SMS messages this clinic sends. Missing keys stay enabled. */
   smsPreferences    Json?
+  /** ISO country code used for clinic emergency handling (default United States). */
+  emergencyCountryCode String @default("US")
+  /** Local emergency services number for the selected country (editable). */
+  emergencyNumber      String @default("911")
+  /** User id that should receive clinic emergency alerts. Empty = clinic doctor. */
+  emergencyAlertRecipientUserId String @default("")
   /** Public path to profile photo under /uploads/doctor-photos. */
   photoUrl          String   @default("")
   /** Professional bio shown when a patient asks about the doctor. */
@@ -254,6 +295,10 @@ model Appointment {
   clinic          String
   specialtyName   String
   status          AppointmentStatus @default(CONFIRMED)
+  /** Booking channel. Existing appointments are backfilled as AI_AGENT. */
+  source          AppointmentSource @default(AI_AGENT)
+  /** Optional internal notes entered when the clinic books the appointment. */
+  notes           String            @default("")
   /** Mobile number the patient gave when this visit was booked. Reminders text this number. */
   bookingPhone    String            @default("")
   /** Prior visit this appointment follows up on (doctor-scheduled return visit). */
@@ -435,6 +480,7 @@ model PatientMedicalHistory {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
+  @@index([phone])
   @@map("patient_medical_histories")
 }
 
@@ -554,6 +600,73 @@ model VoiceCall {
   @@index([doctorUserId, createdAt])
   @@index([status, createdAt])
   @@map("voice_calls")
+}
+
+/**
+ * Voice-agent emergency escalations. Kept separate from appointments —
+ * an emergency must never create or modify booking/OTP records.
+ */
+model EmergencyEscalation {
+  id                   String                    @id @default(cuid())
+  clinicDoctorUserId   String
+  clinicDoctor         User                      @relation("ClinicEmergencyEscalations", fields: [clinicDoctorUserId], references: [id], onDelete: Cascade)
+  patientId            String?
+  patient              User?                     @relation("PatientEmergencyEscalations", fields: [patientId], references: [id], onDelete: SetNull)
+  patientName          String                    @default("")
+  phone                String                    @default("")
+  callerPhone          String                    @default("")
+  synthflowCallId      String                    @default("")
+  reason               String
+  status               EmergencyEscalationStatus @default(DETECTED)
+  emergencyCountryCode String                    @default("US")
+  emergencyNumber      String                    @default("911")
+  alertRecipientUserId String?
+  alertRecipient       User?                     @relation("EmergencyAlertRecipients", fields: [alertRecipientUserId], references: [id], onDelete: SetNull)
+  alertRecipientName   String                    @default("")
+  /** Comma-separated channels that succeeded, e.g. in_app,email */
+  notificationChannel  String                    @default("")
+  notificationError    String                    @default("")
+  notifiedAt           DateTime?
+  metadata             Json?
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
+
+  @@index([clinicDoctorUserId, createdAt])
+  @@index([status, createdAt])
+  @@index([synthflowCallId])
+  @@index([phone])
+  @@map("emergency_escalations")
+}
+
+/**
+ * Clinic Knowledge Base for the AI receptionist (My Clinic).
+ * Owned by the clinic doctor account — separate from DoctorProfile location/weeklyHours/services.
+ */
+model ClinicKnowledgeBase {
+  id                 String   @id @default(cuid())
+  doctorUserId       String   @unique
+  doctorUser         User     @relation(fields: [doctorUserId], references: [id], onDelete: Cascade)
+  /** physical | virtual | both */
+  clinicType         String   @default("physical")
+  /** [{ day, closed, openTime, closeTime }] — clinic open hours, not bookable slots. */
+  clinicHours        Json?
+  insuranceProviders String[] @default([])
+  addressLine1       String   @default("")
+  addressLine2       String   @default("")
+  addressCity        String   @default("")
+  addressState       String   @default("")
+  addressPostalCode  String   @default("")
+  addressCountry     String   @default("")
+  /** Optional map pin for physical / hybrid clinics (WGS84). */
+  latitude           Float?
+  longitude          Float?
+  directions         String   @default("")
+  availableServices  String[] @default([])
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([clinicType])
+  @@map("clinic_knowledge_base")
 }
 
 /** Singleton clinic phone-AI settings (id = "default"), mirrors restaurant Synthflow config. */

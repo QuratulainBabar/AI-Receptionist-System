@@ -420,6 +420,7 @@
 .landing-root .btn-hero-secondary {
     display: inline-flex;
     align-items: center;
+    gap: 10px;
     background: transparent;
     color: var(--color-white);
     border: 1.5px solid rgba(255, 255, 255, 0.55);
@@ -427,13 +428,86 @@
     border-radius: 999px;
     font-size: var(--fs-btn);
     font-weight: 600;
+    cursor: pointer;
     transition: all var(--transition-base);
 }
 
-.landing-root .btn-hero-secondary:hover {
+.landing-root .btn-hero-secondary:hover,
+.landing-root .btn-hero-secondary.is-playing {
     background: rgba(255, 255, 255, 0.12);
     border-color: var(--color-white);
     transform: translateY(-2px);
+}
+
+.landing-root .btn-hero-replay {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.45);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--color-white);
+    cursor: pointer;
+    transition: all var(--transition-base);
+}
+
+.landing-root .btn-hero-replay:hover {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: var(--color-white);
+    transform: translateY(-2px);
+}
+
+.landing-root .hero-demo-player {
+    width: 100%;
+    max-width: 420px;
+    margin-top: 18px;
+}
+
+.landing-root .hero-demo-progress {
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+    overflow: hidden;
+}
+
+.landing-root .hero-demo-progress > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--color-white);
+    transition: width 0.15s linear;
+}
+
+.landing-root .hero-demo-meta {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    color: rgba(255, 255, 255, 0.78);
+}
+
+.landing-root .hero-demo-error {
+    margin-top: 12px;
+    max-width: 420px;
+    font-size: 13px;
+    color: #fecaca;
+}
+
+.landing-root .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
 }
 
 @media (min-width: 640px) {

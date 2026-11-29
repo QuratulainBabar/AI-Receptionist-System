@@ -1,7 +1,9 @@
 import type { PatientMedicalHistory, User } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/AppError.js";
+import { isValidPatientPhone, normalizePhone } from "../utils/phone.js";
 import { logHistoryUpsert } from "./activity.service.js";
+import { findPatientByPhone, syncPatientPhoneIdentity } from "./patient-phone.service.js";
 
 export type PublicMedicalHistory = {
   fullName: string;
@@ -77,12 +79,26 @@ export async function upsertMedicalHistoryForPatient(
     throw new AppError(400, "Full name is required");
   }
 
+  const phone = normalizePhone(input.phone);
+  if (input.phone.trim() && !isValidPatientPhone(phone)) {
+    throw new AppError(400, "Enter a valid phone number with at least 10 digits");
+  }
+  if (isValidPatientPhone(phone)) {
+    const owner = await findPatientByPhone(phone, prisma, { includeInactive: true });
+    if (owner && owner.id !== userId) {
+      throw new AppError(409, "Another patient already uses this phone number");
+    }
+  }
+
   const previous = await prisma.patientMedicalHistory.findUnique({ where: { userId } });
 
   const [updatedUser, history] = await prisma.$transaction(async (tx) => {
     const nextUser = await tx.user.update({
       where: { id: userId },
-      data: { fullName },
+      data: {
+        fullName,
+        ...(isValidPatientPhone(phone) ? { phone } : {}),
+      },
     });
 
     const nextHistory = await tx.patientMedicalHistory.upsert({
@@ -90,7 +106,7 @@ export async function upsertMedicalHistoryForPatient(
       update: {
         age: input.age,
         bloodGroup: input.bloodGroup.trim(),
-        phone: input.phone.trim(),
+        phone: isValidPatientPhone(phone) ? phone : "",
         symptoms: input.symptoms.trim(),
         conditions: normalizeList(input.conditions),
         allergies: normalizeList(input.allergies),
@@ -102,7 +118,7 @@ export async function upsertMedicalHistoryForPatient(
         userId,
         age: input.age,
         bloodGroup: input.bloodGroup.trim(),
-        phone: input.phone.trim(),
+        phone: isValidPatientPhone(phone) ? phone : "",
         symptoms: input.symptoms.trim(),
         conditions: normalizeList(input.conditions),
         allergies: normalizeList(input.allergies),
@@ -111,6 +127,10 @@ export async function upsertMedicalHistoryForPatient(
         familyHistory: normalizeList(input.familyHistory),
       },
     });
+
+    if (isValidPatientPhone(phone)) {
+      await syncPatientPhoneIdentity(userId, phone, tx);
+    }
 
     return [nextUser, nextHistory] as const;
   });

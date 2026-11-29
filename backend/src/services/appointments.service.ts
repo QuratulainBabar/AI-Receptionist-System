@@ -1,15 +1,29 @@
-import type { Appointment, AppointmentMode, AppointmentStatus, Prisma, User } from "@prisma/client";
+import crypto from "node:crypto";
+import { Role, type Appointment, type AppointmentMode, type AppointmentStatus, type Prisma, type User } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/AppError.js";
-import { normalizePhone, phonesMatch } from "../utils/phone.js";
-import { findPatientIdsByPhone } from "./patient-phone.service.js";
+import { digitsOnly, isValidPatientPhone, normalizePhone, phonesMatch } from "../utils/phone.js";
+import { parseAvailabilityConfig } from "../utils/doctor-profile.js";
+import {
+  findPatientIdsByPhone,
+  findPatientByPhone,
+  syncPatientPhoneIdentity,
+} from "./patient-phone.service.js";
 import { createMessagesForAppointment } from "./messages.service.js";
 import { cancelPendingReminders, scheduleAppointmentReminders } from "./appointment-reminders.service.js";
-import { clinicTimeZoneLabel, formatClinicDate, formatClinicDateTime, formatClinicInput, formatClinicTime } from "../utils/clinic-time.js";
+import {
+  civilDateKey,
+  clinicTimeZoneLabel,
+  formatClinicDate,
+  formatClinicDateTime,
+  formatClinicInput,
+  formatClinicTime,
+} from "../utils/clinic-time.js";
 import { sendPatientReminderSms } from "./synthflow.client.js";
 import { isDoctorSmsEnabled } from "./doctor-sms-preferences.service.js";
 import { recordAppointmentStatus } from "./patient-chart.service.js";
-import { logAppointmentBooked } from "./activity.service.js";
+import { logAppointmentBooked, logPatientActivity } from "./activity.service.js";
+import { generateUniqueReference, hashPassword } from "./auth.helpers.js";
 import {
   syncDoctorAppointmentInvoices,
   toPublicAppointmentInvoice,
@@ -20,6 +34,11 @@ import {
   logAppointmentCancelledForDoctor,
   logAppointmentRescheduledForDoctor,
 } from "./notifications.service.js";
+import { sendEmail } from "./mailer.service.js";
+import {
+  resolvedAppointmentReason,
+  resolvedPatientName,
+} from "./synthflow-fields.service.js";
 
 /** Only these statuses can block a new booking. COMPLETED / CANCELLED never block. */
 const ACTIVE_BOOKING_STATUSES: AppointmentStatus[] = ["PENDING", "CONFIRMED"];
@@ -28,6 +47,7 @@ const ACTIVE_BOOKING_STATUSES: AppointmentStatus[] = ["PENDING", "CONFIRMED"];
 export const excludeUnconfirmedVoiceHold: Prisma.AppointmentWhereInput = {
   NOT: {
     status: "PENDING",
+    source: "AI_AGENT",
     otps: { some: { usedAt: null } },
   },
 };
@@ -56,10 +76,14 @@ export type PublicAppointment = {
   patientName: string;
   date: string;
   time: string;
+  /** Clinic-timezone civil date `YYYY-MM-DD` for filtering (never browser-local). */
+  dateKey: string;
   duration: string;
   mode: "In clinic" | "Video call";
   reason: string;
   status: "confirmed" | "pending" | "completed" | "cancelled";
+  source: "ai_agent" | "manual";
+  notes: string;
   clinic: string;
   fee: string;
   startsAt: string;
@@ -306,13 +330,16 @@ function toPublicAppointment(row: AppointmentWithPeople): PublicAppointment {
     doctorName: row.doctorUser.fullName,
     speciality: row.specialtyName,
     patientId: row.patientId,
-    patientName: row.patient.fullName,
+    patientName: resolvedPatientName(row.patient.fullName),
     date: formatDateLabel(row.startsAt),
     time: formatTimeLabel(row.startsAt),
+    dateKey: civilDateKey(row.startsAt),
     duration: `${row.durationMinutes} min`,
     mode: toPublicMode(row.mode),
-    reason: row.reason,
+    reason: resolvedAppointmentReason(row.reason),
     status: toPublicStatus(row.status),
+    source: row.source === "MANUAL" ? "manual" : "ai_agent",
+    notes: row.notes,
     clinic: row.clinic,
     fee: row.fee,
     startsAt: row.startsAt.toISOString(),
@@ -365,8 +392,113 @@ async function bookingPhoneForPatient(patientId: string, explicit?: string) {
   return normalizePhone(history?.phone || "");
 }
 
+export type ManualAppointmentPatient = {
+  fullName: string;
+  phone: string;
+  email?: string;
+  /** Required for clinic manual bookings; stored on PatientMedicalHistory.age. */
+  age: number;
+  /** Required for clinic manual bookings; stored on PatientMedicalHistory.bloodGroup. */
+  bloodGroup: string;
+};
+
+const MANUAL_BLOOD_GROUPS = new Set(["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]);
+
+function normalizeManualBloodGroup(value: string) {
+  const bloodGroup = value.trim().toUpperCase();
+  if (!MANUAL_BLOOD_GROUPS.has(bloodGroup)) {
+    throw new AppError(400, "Select a blood group");
+  }
+  return bloodGroup;
+}
+
+function normalizeManualAge(age: number) {
+  if (!Number.isFinite(age) || age < 1 || age > 130) {
+    throw new AppError(400, "Enter a valid age between 1 and 130");
+  }
+  return Math.round(age);
+}
+
+async function resolveManualPatient(
+  tx: Prisma.TransactionClient,
+  input: ManualAppointmentPatient,
+  passwordHash: string,
+) {
+  const phone = normalizePhone(input.phone);
+  if (!isValidPatientPhone(phone)) {
+    throw new AppError(400, "Enter a valid phone number with at least 10 digits");
+  }
+  const fullName = resolvedPatientName(input.fullName.trim().replace(/\s+/g, " "), "");
+  if (!fullName) {
+    throw new AppError(400, "Patient name is required");
+  }
+  const age = normalizeManualAge(input.age);
+  const bloodGroup = normalizeManualBloodGroup(input.bloodGroup);
+  const email = input.email?.trim().toLowerCase() || "";
+  const existing = await findPatientByPhone(phone, tx, { includeInactive: true });
+
+  if (existing) {
+    if (!existing.isActive) {
+      throw new AppError(403, "This phone number belongs to an inactive patient account");
+    }
+    if (email) {
+      const taken = await tx.user.findUnique({ where: { email } });
+      if (taken && taken.id !== existing.id) {
+        throw new AppError(409, "An account with this email already exists");
+      }
+    }
+
+    const patient = await tx.user.update({
+      where: { id: existing.id },
+      data: {
+        fullName,
+        phone,
+        ...(email ? { email } : {}),
+      },
+    });
+    await tx.patientMedicalHistory.upsert({
+      where: { userId: patient.id },
+      create: { userId: patient.id, phone, age, bloodGroup },
+      update: { phone, age, bloodGroup },
+    });
+    await syncPatientPhoneIdentity(patient.id, phone, tx);
+    return { patient, created: false };
+  }
+
+  let patientEmail = email;
+  if (patientEmail) {
+    const taken = await tx.user.findUnique({ where: { email: patientEmail } });
+    if (taken) throw new AppError(409, "An account with this email already exists");
+  } else {
+    const suffix = crypto.randomBytes(4).toString("hex");
+    patientEmail = `manual.${digitsOnly(phone)}.${suffix}@patients.receptionist.local`;
+  }
+
+  const reference = await generateUniqueReference(Role.PATIENT);
+  const patient = await tx.user.create({
+    data: {
+      email: patientEmail,
+      fullName,
+      phone,
+      passwordHash,
+      role: Role.PATIENT,
+      reference,
+      isActive: true,
+    },
+  });
+  await tx.patientMedicalHistory.create({
+    data: { userId: patient.id, phone, age, bloodGroup },
+  });
+  await syncPatientPhoneIdentity(patient.id, phone, tx);
+  return { patient, created: true };
+}
+
 export async function createAppointment(input: {
-  patientId: string;
+  patientId?: string;
+  /** Doctor-entered patient details for a manual booking. */
+  manualPatient?: ManualAppointmentPatient;
+  manualStatus?: "CONFIRMED" | "PENDING";
+  notes?: string;
   doctorId: string;
   slotId: string;
   reason?: string;
@@ -375,16 +507,41 @@ export async function createAppointment(input: {
   /** Voice booking: claim the slot but stay pending until the OTP is verified. */
   holdForOtp?: boolean;
 }) {
-  const patient = await prisma.user.findUnique({ where: { id: input.patientId } });
-  if (!patient || patient.role !== "PATIENT" || !patient.isActive) {
+  if (Boolean(input.patientId) === Boolean(input.manualPatient)) {
+    throw new AppError(400, "Provide either an existing patient or manual patient details");
+  }
+  if (input.manualPatient && input.holdForOtp) {
+    throw new AppError(400, "Manual appointments do not use voice verification holds");
+  }
+
+  const patient = input.patientId
+    ? await prisma.user.findUnique({ where: { id: input.patientId } })
+    : null;
+  if (input.patientId && (!patient || patient.role !== "PATIENT" || !patient.isActive)) {
     throw new AppError(403, "Only active patients can book appointments");
   }
 
-  await assertNoActiveAppointmentForMobile(patient.id, input.phone, {
-    ignoreOpenOtpHolds: Boolean(input.holdForOtp),
-  });
+  if (patient) {
+    await assertNoActiveAppointmentForMobile(patient.id, input.phone, {
+      ignoreOpenOtpHolds: Boolean(input.holdForOtp),
+    });
+  } else if (input.manualPatient) {
+    // Match AI / patient portal: one PENDING/CONFIRMED visit per mobile.
+    const manualPhone = normalizePhone(input.manualPatient.phone);
+    const existingByPhone = await findPatientByPhone(manualPhone);
+    const active = await findActiveAppointmentForMobile({
+      patientId: existingByPhone?.id,
+      phone: manualPhone,
+    });
+    if (active) throw new AppError(409, active.blockMessage);
+  }
 
-  const bookingPhone = await bookingPhoneForPatient(patient.id, input.phone);
+  const bookingPhone = patient
+    ? await bookingPhoneForPatient(patient.id, input.phone)
+    : normalizePhone(input.manualPatient?.phone);
+  const manualPasswordHash = input.manualPatient
+    ? await hashPassword(crypto.randomBytes(16).toString("hex"))
+    : "";
 
   const profile = await prisma.doctorProfile.findUnique({
     where: { userId: input.doctorId },
@@ -398,7 +555,7 @@ export async function createAppointment(input: {
     throw new AppError(404, "Doctor not found");
   }
 
-  const appointment = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const slot = await tx.availabilitySlot.findUnique({
       where: { id: input.slotId },
     });
@@ -410,21 +567,27 @@ export async function createAppointment(input: {
       throw new AppError(400, "This time slot has already passed");
     }
 
+    // Cancelled visits release their time in the existing management flow.
+    await tx.appointment.updateMany({
+      where: { slotId: slot.id, status: "CANCELLED" },
+      data: { slotId: null },
+    });
+
     let claimed = await tx.availabilitySlot.updateMany({
-      where: { id: slot.id, isBooked: false },
+      where: { id: slot.id, isBooked: false, appointment: null },
       data: { isBooked: true },
     });
     if (claimed.count === 0 && input.holdForOtp) {
-      // Clear a leftover PENDING OTP hold occupying this slot, then claim again.
+      // Clear a leftover AI OTP hold occupying this slot, then claim again.
       const held = await tx.appointment.findFirst({
-        where: { slotId: slot.id, status: "PENDING" },
+        where: { slotId: slot.id, status: "PENDING", source: "AI_AGENT" },
         select: { id: true },
       });
       if (held) {
         await tx.appointment.delete({ where: { id: held.id } });
         await tx.availabilitySlot.update({ where: { id: slot.id }, data: { isBooked: false } });
         claimed = await tx.availabilitySlot.updateMany({
-          where: { id: slot.id, isBooked: false },
+          where: { id: slot.id, isBooked: false, appointment: null },
           data: { isBooked: true },
         });
       }
@@ -433,44 +596,59 @@ export async function createAppointment(input: {
       throw new AppError(409, "This time slot is no longer available");
     }
 
-    const reference = await generateAppointmentReference(tx);
+    const manual = input.manualPatient
+      ? await resolveManualPatient(tx, input.manualPatient, manualPasswordHash)
+      : null;
+    const bookingPatient = manual?.patient ?? patient;
+    if (!bookingPatient) {
+      throw new AppError(400, "A patient is required to book this appointment");
+    }
 
-    return tx.appointment.create({
+    const reference = await generateAppointmentReference(tx);
+    const appointment = await tx.appointment.create({
       data: {
         reference,
-        patientId: patient.id,
+        patientId: bookingPatient.id,
         doctorUserId: profile.userId,
         slotId: slot.id,
         startsAt: slot.startsAt,
-        durationMinutes: 30,
+        durationMinutes: parseAvailabilityConfig(profile.weeklyHours).slotDurationMinutes,
         mode: "IN_CLINIC",
-        reason: input.reason?.trim() || "",
+        reason: resolvedAppointmentReason(input.reason, ""),
         fee: profile.fee,
         clinic: profile.clinic,
         specialtyName: profile.specialty.name,
-        status: input.holdForOtp ? "PENDING" : "CONFIRMED",
+        status: input.manualStatus ?? (input.holdForOtp ? "PENDING" : "CONFIRMED"),
+        source: input.manualPatient ? "MANUAL" : "AI_AGENT",
+        notes: input.manualPatient ? input.notes?.trim() || "" : "",
         bookingPhone,
       },
       include: appointmentInclude,
     });
+    return { appointment, patientCreated: manual?.created ?? false };
   });
+  const { appointment, patientCreated } = result;
 
-  await recordAppointmentStatus({
-    appointmentId: appointment.id,
-    patientId: appointment.patientId,
-    doctorUserId: appointment.doctorUserId,
-    fromStatus: "",
-    toStatus: appointment.status,
-    occurredAt: appointment.createdAt,
-  });
+  // Do not write an initial "" → status snapshot. Those use createdAt and showed up
+  // on the Medical Timeline as a second calendar day next to the visit slot.
 
   if (!input.holdForOtp) {
-    await createMessagesForAppointment(appointment);
+    if (appointment.status === "CONFIRMED") {
+      await createMessagesForAppointment(appointment);
+    }
     await logAppointmentBooked(appointment);
     await logAppointmentBookedForDoctor(appointment);
+    if (patientCreated) {
+      await logPatientActivity({
+        userId: appointment.patientId,
+        type: "patient_registered_by_doctor",
+        label: "Added by doctor",
+        detail: `Patient profile created during manual booking ${appointment.reference}`,
+        relatedId: appointment.id,
+      });
+    }
   }
-  // Voice OTP hold (PENDING): do NOT notify the doctor yet. Notification fires only
-  // from confirmHeldAppointment after verify_booking_otp → appointment_confirmed.
+  // Voice OTP holds do not notify the doctor until verification confirms the visit.
 
   return toPublicAppointment(appointment);
 }
@@ -478,7 +656,7 @@ export async function createAppointment(input: {
 export async function confirmHeldAppointment(appointmentId: string) {
   const updated = await prisma.$transaction(async (tx) => {
     const existing = await tx.appointment.findUnique({ where: { id: appointmentId } });
-    if (!existing || existing.status !== "PENDING") {
+    if (!existing || existing.status !== "PENDING" || existing.source !== "AI_AGENT") {
       throw new AppError(409, "This appointment is not waiting for a verification code.");
     }
     return tx.appointment.update({
@@ -503,7 +681,7 @@ export async function confirmHeldAppointment(appointmentId: string) {
 
 export async function cancelOtpHold(appointmentId: string) {
   const existing = await prisma.appointment.findUnique({ where: { id: appointmentId } });
-  if (!existing || existing.status !== "PENDING") return;
+  if (!existing || existing.status !== "PENDING" || existing.source !== "AI_AGENT") return;
 
   await prisma.$transaction(async (tx) => {
     if (existing.slotId) {
@@ -531,7 +709,7 @@ export async function releaseExpiredOtpHolds() {
     where: {
       usedAt: null,
       expiresAt: { lt: new Date() },
-      appointment: { status: "PENDING" },
+      appointment: { status: "PENDING", source: "AI_AGENT" },
     },
     select: { id: true, appointmentId: true },
   });
@@ -546,7 +724,7 @@ export async function releaseExpiredOtpHolds() {
 
   // Free PENDING holds with no OTP rows or only expired codes (keeps in-flight verifies safe).
   const stuck = await prisma.appointment.findMany({
-    where: { status: "PENDING" },
+    where: { status: "PENDING", source: "AI_AGENT" },
     select: {
       id: true,
       otps: { orderBy: { createdAt: "desc" }, take: 1, select: { expiresAt: true } },
@@ -564,7 +742,7 @@ export async function releaseExpiredOtpHolds() {
 /** Release a PENDING OTP hold on a specific slot (if any) so it can be rebooked. */
 export async function releaseOtpHoldOnSlot(slotId: string) {
   const held = await prisma.appointment.findFirst({
-    where: { slotId, status: "PENDING" },
+    where: { slotId, status: "PENDING", source: "AI_AGENT" },
     select: { id: true },
   });
   if (held) {
@@ -573,7 +751,7 @@ export async function releaseOtpHoldOnSlot(slotId: string) {
   }
   // Orphaned row: appointment still owns slotId but slot.isBooked was cleared.
   const orphan = await prisma.appointment.findFirst({
-    where: { slotId },
+    where: { slotId, source: "AI_AGENT" },
     select: { id: true, status: true },
   });
   if (orphan?.status === "PENDING") {
@@ -895,6 +1073,101 @@ function toStoredMode(mode: PublicAppointment["mode"] | undefined, fallback: App
   return fallback;
 }
 
+function isDeliverablePatientEmail(email: string) {
+  const value = email.trim().toLowerCase();
+  if (!value || !value.includes("@")) return false;
+  if (value.endsWith("@patients.receptionist.local")) return false;
+  return true;
+}
+
+/** Send a real SMTP confirmation for a clinic-created (manual) appointment. Never throws. */
+export async function sendManualAppointmentConfirmationEmail(appointmentId: string): Promise<{
+  attempted: boolean;
+  sent: boolean;
+  to?: string;
+  error?: string;
+  skippedReason?: string;
+}> {
+  const row = await prisma.appointment.findUnique({
+    where: { id: appointmentId },
+    include: { patient: true, doctorUser: true },
+  });
+  if (!row) {
+    return { attempted: false, sent: false, skippedReason: "Appointment not found." };
+  }
+
+  const to = row.patient.email?.trim() || "";
+  if (!isDeliverablePatientEmail(to)) {
+    return {
+      attempted: false,
+      sent: false,
+      skippedReason: "No patient email was provided, so a confirmation email was not sent.",
+    };
+  }
+
+  const when = `${formatClinicDate(row.startsAt)} at ${formatClinicTime(row.startsAt)}`;
+  const zone = clinicTimeZoneLabel(row.startsAt);
+  const statusLabel =
+    row.status === "PENDING" ? "scheduled (pending clinic confirmation)" : "confirmed";
+  const subject = `Your appointment is ${row.status === "PENDING" ? "scheduled" : "confirmed"} — ${row.reference}`;
+  const text = [
+    `Hello ${row.patient.fullName},`,
+    "",
+    `Your appointment has been ${statusLabel}.`,
+    "",
+    `Reference: ${row.reference}`,
+    `Patient: ${row.patient.fullName}`,
+    `Doctor: ${row.doctorUser.fullName}`,
+    `Specialty: ${row.specialtyName || "—"}`,
+    `Clinic: ${row.clinic || "Clinic"}`,
+    `Date & time: ${when} (${zone})`,
+    `Reason: ${row.reason?.trim() || "Not specified"}`,
+    "",
+    "If you need to reschedule, please contact the clinic.",
+    "",
+    `Thank you,`,
+    row.clinic || row.doctorUser.fullName,
+  ].join("\n");
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;line-height:1.5;color:#0f172a">
+      <p>Hello ${escapeHtml(row.patient.fullName)},</p>
+      <p>Your appointment has been <strong>${escapeHtml(statusLabel)}</strong>.</p>
+      <table style="border-collapse:collapse;margin:16px 0">
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Reference</td><td><strong>${escapeHtml(row.reference)}</strong></td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Patient</td><td>${escapeHtml(row.patient.fullName)}</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Doctor</td><td>${escapeHtml(row.doctorUser.fullName)}</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Date &amp; time</td><td>${escapeHtml(when)} (${escapeHtml(zone)})</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Reason</td><td>${escapeHtml(row.reason?.trim() || "Not specified")}</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Clinic</td><td>${escapeHtml(row.clinic || "Clinic")}</td></tr>
+      </table>
+      <p style="color:#64748b">If you need to reschedule, please contact the clinic.</p>
+      <p>Thank you,<br/>${escapeHtml(row.clinic || row.doctorUser.fullName)}</p>
+    </div>
+  `.trim();
+
+  const delivery = await sendEmail({ to, subject, text, html });
+  if (delivery.ok) {
+    console.log(
+      `[appointments] Manual confirmation email sent → ${to} ref=${row.reference} id=${delivery.messageId}`,
+    );
+    return { attempted: true, sent: true, to };
+  }
+
+  console.warn(
+    `[appointments] Manual confirmation email failed → ${to} ref=${row.reference}: ${delivery.error}`,
+  );
+  return { attempted: true, sent: false, to, error: delivery.error };
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 async function sendNextVisitConfirmation(appointment: AppointmentWithPeople) {
   const phone = normalizePhone(appointment.bookingPhone) || (await bookingPhoneForPatient(appointment.patientId));
   if (!phone) {
@@ -993,6 +1266,7 @@ export async function createFollowUpAppointmentForDoctor(input: {
         clinic: profile.clinic,
         specialtyName: profile.specialty.name,
         status: "CONFIRMED",
+        source: "MANUAL",
         followUpOfId: parent.id,
         bookingPhone: parent.bookingPhone || (await bookingPhoneForPatient(parent.patientId)),
       },
@@ -1000,14 +1274,6 @@ export async function createFollowUpAppointmentForDoctor(input: {
     });
   });
 
-  await recordAppointmentStatus({
-    appointmentId: appointment.id,
-    patientId: appointment.patientId,
-    doctorUserId: appointment.doctorUserId,
-    fromStatus: "",
-    toStatus: "CONFIRMED",
-    occurredAt: appointment.createdAt,
-  });
   await createMessagesForAppointment(appointment);
   await logAppointmentBooked(appointment);
   await logAppointmentBookedForDoctor(appointment);

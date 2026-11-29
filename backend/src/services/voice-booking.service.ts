@@ -1,15 +1,23 @@
 import type { User } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/AppError.js";
-import { normalizePhone } from "../utils/phone.js";
+import { isValidPatientPhone, normalizePhone } from "../utils/phone.js";
 import {
   findActiveAppointmentForMobile,
   getAppointmentForPatient,
   type PublicAppointment,
 } from "./appointments.service.js";
 import { issueBookingOtp } from "./booking-otp.service.js";
-import { emptyish, looksLikeRecordId } from "./synthflow-fields.service.js";
-import { findOrCreatePatientForVoice } from "./voice-patient.service.js";
+import {
+  emptyish,
+  FALLBACK_VOICE_REASON,
+  looksLikeRecordId,
+  resolvedAppointmentReason,
+} from "./synthflow-fields.service.js";
+import {
+  applyVoicePatientDemographics,
+  findOrCreatePatientForVoice,
+} from "./voice-patient.service.js";
 import { getClinicDoctorUserId } from "./clinic-doctor.service.js";
 
 export type VoiceBookingInput = {
@@ -21,6 +29,10 @@ export type VoiceBookingInput = {
   doctorName?: string;
   slotId?: string;
   reason?: string;
+  /** Raw age or date-of-birth spoken by the caller. */
+  ageOrDob?: string;
+  /** Raw blood group spoken by the caller. */
+  bloodGroup?: string;
   whenHint?: Date | null;
   allowRegister?: boolean;
   synthflowCallId?: string;
@@ -125,7 +137,11 @@ export async function processVoiceBooking(
   }
 
   const phone = normalizePhone(input.phone || "");
+  if (input.phone?.trim() && !isValidPatientPhone(phone)) {
+    throw new AppError(400, "A valid phone number is required to book an appointment");
+  }
   const rawSpokenName = input.patientName?.trim() || "";
+  // Never persist Synthflow template tokens like "<patient_name>".
   const spokenName = emptyish(rawSpokenName) ? "" : rawSpokenName;
   let patientId = input.patientId?.trim() || "";
   let patient: User | null = null;
@@ -133,12 +149,14 @@ export async function processVoiceBooking(
   // Prefer the booking phone + spoken name over inbound patient_id.
   // Inbound webhooks often inject a previous patient_id for the caller line, which
   // must not override a different person booking on a different mobile number.
-  if (phone) {
+  if (isValidPatientPhone(phone)) {
     patient = await findOrCreatePatientForVoice({
       phone,
       fullName: spokenName || undefined,
       email: input.email,
       allowCreate: input.allowRegister !== false,
+      ageOrDob: input.ageOrDob,
+      bloodGroup: input.bloodGroup,
     });
   }
 
@@ -146,6 +164,12 @@ export async function processVoiceBooking(
     patient = await prisma.user.findFirst({
       where: { id: patientId, role: "PATIENT", isActive: true },
     });
+    if (patient && (input.ageOrDob || input.bloodGroup)) {
+      await applyVoicePatientDemographics(patient.id, phone || patient.phone || "", {
+        ageOrDob: input.ageOrDob,
+        bloodGroup: input.bloodGroup,
+      });
+    }
   }
 
   if (!patient) return null;
@@ -198,8 +222,7 @@ export async function processVoiceBooking(
     return null;
   }
 
-  const rawReason = input.reason?.trim() || "";
-  const reason = emptyish(rawReason) ? "Booked via AI voice receptionist" : rawReason;
+  const reason = resolvedAppointmentReason(input.reason, FALLBACK_VOICE_REASON);
 
   const issued = await issueBookingOtp({
     patientId: patient.id,
@@ -211,11 +234,15 @@ export async function processVoiceBooking(
   const { appointment } = issued;
 
   if (input.synthflowCallId) {
+    const callerName = emptyish(patient.fullName)
+      ? spokenName
+      : patient.fullName.trim();
     await prisma.voiceCall
       .updateMany({
         where: { synthflowCallId: input.synthflowCallId },
         data: {
-          callerName: patient.fullName || input.patientName || "",
+          // Never store unresolved "<patient_name>" on the call record.
+          callerName: emptyish(callerName) ? "" : callerName,
           patientId: patient.id,
           doctorUserId: doctorId,
           appointmentId: appointment.id,

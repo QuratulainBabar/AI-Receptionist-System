@@ -4,7 +4,7 @@ import type {
   InputHTMLAttributes,
   TextareaHTMLAttributes,
 } from "react";
-import { useId } from "react";
+import { forwardRef, useId } from "react";
 import {
   Calendar,
   Users,
@@ -196,20 +196,23 @@ export function Field({
   );
 }
 
-export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return (
-    <input
-      className={cn(
-        "h-12 w-full rounded-xl border-2 border-transparent bg-input-fill px-4 text-[13.5px] text-foreground placeholder:text-muted-foreground/60 transition-all duration-200 focus-visible:border-blue-500/30 focus-visible:bg-card focus-visible:ring-4 focus-visible:ring-blue-500/10 focus-visible:outline-none",
-        className,
-      )}
-      style={{
-        boxShadow: "inset 0 1px 2px 0 rgba(15, 23, 42, 0.03)",
-      }}
-      {...props}
-    />
-  );
-}
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(
+  function Input({ className, ...props }, ref) {
+    return (
+      <input
+        ref={ref}
+        className={cn(
+          "h-12 w-full rounded-xl border-2 border-transparent bg-input-fill px-4 text-[13.5px] text-foreground placeholder:text-muted-foreground/60 transition-all duration-200 focus-visible:border-blue-500/30 focus-visible:bg-card focus-visible:ring-4 focus-visible:ring-blue-500/10 focus-visible:outline-none",
+          className,
+        )}
+        style={{
+          boxShadow: "inset 0 1px 2px 0 rgba(15, 23, 42, 0.03)",
+        }}
+        {...props}
+      />
+    );
+  },
+);
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (

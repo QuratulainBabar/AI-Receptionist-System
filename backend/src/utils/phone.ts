@@ -91,9 +91,40 @@ export function normalizePhone(value: string | null | undefined) {
   return `+${digits}`;
 }
 
+/** Digits-only identity key derived from normalizePhone (no leading +). */
+export function phoneKey(value: string | null | undefined) {
+  return digitsOnly(normalizePhone(value));
+}
+
+/**
+ * Valid patient booking/contact phone after normalization.
+ * Requires 10–15 digits (E.164 upper bound).
+ */
+export function isValidPatientPhone(value: string | null | undefined) {
+  const key = phoneKey(value);
+  return key.length >= 10 && key.length <= 15;
+}
+
+/**
+ * Keys to try when looking up a patient by phone (exact + common US variants).
+ * Always includes the canonical key from normalizePhone.
+ */
+export function phoneLookupKeys(value: string | null | undefined) {
+  const key = phoneKey(value);
+  if (!key) return [] as string[];
+  const keys = new Set<string>([key]);
+  if (key.length >= 10) {
+    const last10 = key.slice(-10);
+    keys.add(last10);
+    keys.add(`1${last10}`);
+    if (key.length === 11 && key.startsWith("1")) keys.add(key.slice(1));
+  }
+  return [...keys];
+}
+
 export function phonesMatch(a: string | null | undefined, b: string | null | undefined) {
-  const da = canonicalDigits(a);
-  const db = canonicalDigits(b);
+  const da = canonicalDigits(normalizePhone(a) || a);
+  const db = canonicalDigits(normalizePhone(b) || b);
   if (!da || !db) return false;
   if (da === db) return true;
   const a10 = da.length > 10 ? da.slice(-10) : da;

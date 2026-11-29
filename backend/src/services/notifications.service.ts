@@ -2,8 +2,32 @@ import type { Appointment, DoctorNotification, PatientMedicalRecord, User } from
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/AppError.js";
 import { formatClinicDateTime } from "../utils/clinic-time.js";
+import {
+  FALLBACK_APPOINTMENT_REASON,
+  FALLBACK_PATIENT_NAME,
+  resolvedAppointmentReason,
+  resolvedPatientName,
+} from "./synthflow-fields.service.js";
 
-export type NotificationKind = "new" | "changed" | "cancelled";
+/** Scrub unresolved Synthflow tokens already persisted in notification copy. */
+function scrubNotificationText(value: string) {
+  return value
+    .replace(/<patient_name>/gi, FALLBACK_PATIENT_NAME)
+    .replace(/<reason>/gi, FALLBACK_APPOINTMENT_REASON);
+}
+
+export type NotificationKind = "new" | "changed" | "cancelled" | "emergency";
+
+export type PublicDoctorNotificationEmergency = {
+  patientName: string;
+  phone: string;
+  reason: string;
+  /** Absolute call / event time for display. */
+  callTime: string;
+  status: string;
+  alertStatusLabel: string;
+  emergencyNumber: string;
+};
 
 export type PublicDoctorNotification = {
   id: string;
@@ -11,9 +35,10 @@ export type PublicDoctorNotification = {
   detail: string;
   time: string;
   kind: NotificationKind;
-  /** booking | cancellation | reschedule | report */
+  /** booking | cancellation | reschedule | report | emergency */
   eventType: string;
   unread: boolean;
+  emergency?: PublicDoctorNotificationEmergency | null;
 };
 
 type AppointmentWithPatient = Appointment & { patient: User };
@@ -46,15 +71,36 @@ function formatRelativeTime(date: Date, now = new Date()) {
   });
 }
 
-function toPublic(row: DoctorNotification): PublicDoctorNotification {
+function notificationEmergencyAlertLabel(status: string) {
+  switch (status) {
+    case "NOTIFIED":
+      return "Alert sent";
+    case "NOTIFICATION_FAILED":
+      return "Alert failed";
+    case "DETECTED":
+      return "Detected";
+    default:
+      return status || "Unknown";
+  }
+}
+
+function toPublic(
+  row: DoctorNotification,
+  emergency?: PublicDoctorNotificationEmergency | null,
+): PublicDoctorNotification {
+  const kind =
+    row.eventType === "emergency" || row.kind === "emergency"
+      ? ("emergency" as const)
+      : (row.kind as NotificationKind);
   return {
     id: row.id,
-    title: row.title,
-    detail: row.detail,
+    title: scrubNotificationText(row.title),
+    detail: scrubNotificationText(row.detail),
     time: formatRelativeTime(row.occurredAt),
-    kind: row.kind as NotificationKind,
+    kind,
     eventType: row.eventType,
     unread: row.readAt == null,
+    ...(emergency ? { emergency } : {}),
   };
 }
 
@@ -68,7 +114,7 @@ async function assertActiveDoctor(doctorUserId: string) {
 
 function bookingDetail(appointment: AppointmentWithPatient) {
   const when = formatNotificationDateTime(appointment.startsAt);
-  const reason = appointment.reason.trim() || "General consultation";
+  const reason = resolvedAppointmentReason(appointment.reason);
   return `${when} · ${reason}`;
 }
 
@@ -126,12 +172,12 @@ async function upsertNotification(input: {
 
 /**
  * Doctor "new booking" alert — only after the appointment is CONFIRMED.
- * PENDING voice OTP holds must not create or upgrade a dashboard notification.
+ * PENDING appointments do not create or upgrade a dashboard notification.
  */
 export async function logAppointmentBookedForDoctor(appointment: AppointmentWithPatient) {
   if (appointment.status === "PENDING") {
     console.log(
-      `[notifications] Skipping doctor alert for PENDING OTP hold ${appointment.id} (${appointment.reference})`,
+      `[notifications] Skipping doctor alert for PENDING appointment ${appointment.id} (${appointment.reference})`,
     );
     return null;
   }
@@ -143,7 +189,7 @@ export async function logAppointmentBookedForDoctor(appointment: AppointmentWith
     kind: "new",
     eventType: "booking",
     relatedId: appointment.id,
-    title: `New booking — ${appointment.patient.fullName}`,
+    title: `New booking — ${resolvedPatientName(appointment.patient.fullName)}`,
     detail: bookingDetail(appointment),
     occurredAt: appointment.updatedAt,
   });
@@ -155,7 +201,7 @@ export async function logAppointmentCancelledForDoctor(appointment: AppointmentW
     kind: "cancelled",
     eventType: "cancellation",
     relatedId: appointment.id,
-    title: `Cancelled — ${appointment.patient.fullName}`,
+    title: `Cancelled — ${resolvedPatientName(appointment.patient.fullName)}`,
     detail: `${formatNotificationDateTime(appointment.startsAt)} slot is now free`,
     occurredAt: appointment.updatedAt,
   });
@@ -172,9 +218,32 @@ export async function logAppointmentRescheduledForDoctor(
     kind: "changed",
     eventType: "reschedule",
     relatedId: appointment.id,
-    title: `Rescheduled — ${appointment.patient.fullName}`,
+    title: `Rescheduled — ${resolvedPatientName(appointment.patient.fullName)}`,
     detail: `Moved from ${from} to ${to}`,
     occurredAt: appointment.updatedAt,
+  });
+}
+
+/** In-app emergency alert for the clinic doctor's notifications feed. */
+export async function logEmergencyAlertForDoctor(input: {
+  doctorUserId: string;
+  emergencyId: string;
+  patientName: string;
+  reason: string;
+  phone?: string;
+  emergencyNumber: string;
+  occurredAt?: Date;
+}) {
+  const who = resolvedPatientName(input.patientName) || "Unknown caller";
+  const phonePart = input.phone?.trim() ? ` · ${input.phone.trim()}` : "";
+  return upsertNotification({
+    doctorUserId: input.doctorUserId,
+    kind: "emergency",
+    eventType: "emergency",
+    relatedId: input.emergencyId,
+    title: `Emergency Alert — ${who}`,
+    detail: `${input.reason.trim() || "Possible medical emergency"}${phonePart} · Advise caller to dial ${input.emergencyNumber}`,
+    occurredAt: input.occurredAt ?? new Date(),
   });
 }
 
@@ -199,7 +268,7 @@ export async function logReportUploadedForDoctors(
         kind: "new",
         eventType: "report",
         relatedId: record.id,
-        title: `Report uploaded — ${record.user.fullName}`,
+        title: `Report uploaded — ${resolvedPatientName(record.user.fullName)}`,
         detail,
         occurredAt: record.createdAt,
       }),
@@ -207,67 +276,43 @@ export async function logReportUploadedForDoctors(
   );
 }
 
-async function ensureNotificationsForDoctor(doctorUserId: string) {
-  // Only backfill missing rows — never rewrite existing notifications on every list poll.
-  const existing = await prisma.doctorNotification.findMany({
-    where: { doctorUserId },
-    select: { eventType: true, relatedId: true },
-  });
-  const known = new Set(
-    existing.map((row) => `${row.eventType}:${row.relatedId ?? ""}`),
-  );
-
-  const appointments = await prisma.appointment.findMany({
-    where: { doctorUserId },
-    include: { patient: true },
-    orderBy: { createdAt: "desc" },
-    take: 200,
-  });
-
-  for (const appointment of appointments) {
-    // Only confirmed bookings — never backfill PENDING OTP holds onto the doctor feed.
-    if (appointment.status === "CONFIRMED") {
-      if (!known.has(`booking:${appointment.id}`)) {
-        await logAppointmentBookedForDoctor(appointment);
-        known.add(`booking:${appointment.id}`);
-      }
-    }
-
-    if (appointment.status === "CANCELLED") {
-      if (!known.has(`cancellation:${appointment.id}`)) {
-        await logAppointmentCancelledForDoctor(appointment);
-        known.add(`cancellation:${appointment.id}`);
-      }
-    }
-  }
-
-  const patientIds = [...new Set(appointments.map((appointment) => appointment.patientId))];
-  if (!patientIds.length) return;
-
-  const records = await prisma.patientMedicalRecord.findMany({
-    where: { userId: { in: patientIds } },
-    include: { user: true },
-    orderBy: { createdAt: "desc" },
-    take: 100,
-  });
-
-  for (const record of records) {
-    if (known.has(`report:${record.id}`)) continue;
-    await logReportUploadedForDoctors(record);
-    known.add(`report:${record.id}`);
-  }
-}
-
 export async function listNotificationsForDoctor(doctorUserId: string) {
   await assertActiveDoctor(doctorUserId);
-  await ensureNotificationsForDoctor(doctorUserId);
+  // Do not backfill historical appointments/reports on every list poll —
+  // notifications are created only at event time (book / cancel / reschedule / upload).
 
   const rows = await prisma.doctorNotification.findMany({
     where: { doctorUserId },
     orderBy: { occurredAt: "desc" },
   });
 
-  return rows.map(toPublic);
+  const emergencyIds = rows
+    .filter((row) => row.eventType === "emergency" && row.relatedId)
+    .map((row) => row.relatedId!)
+    .filter(Boolean);
+
+  const escalations =
+    emergencyIds.length > 0
+      ? await prisma.emergencyEscalation.findMany({
+          where: { id: { in: emergencyIds } },
+        })
+      : [];
+  const byId = new Map(escalations.map((row) => [row.id, row]));
+
+  return rows.map((row) => {
+    if (row.eventType !== "emergency" || !row.relatedId) return toPublic(row);
+    const escalation = byId.get(row.relatedId);
+    if (!escalation) return toPublic(row);
+    return toPublic(row, {
+      patientName: escalation.patientName || "Unknown caller",
+      phone: escalation.phone || escalation.callerPhone || "",
+      reason: escalation.reason,
+      callTime: formatNotificationDateTime(escalation.createdAt),
+      status: escalation.status,
+      alertStatusLabel: notificationEmergencyAlertLabel(escalation.status),
+      emergencyNumber: escalation.emergencyNumber || "911",
+    });
+  });
 }
 
 /** Marks every unread notification as read when the doctor opens the Notifications page. */

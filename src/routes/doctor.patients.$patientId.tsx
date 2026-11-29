@@ -100,6 +100,8 @@ function PatientDetails() {
 
   const { patient, appointments, history } = file;
   const ageLabel = patient.age != null ? `${patient.age} years` : "Age unknown";
+  const bloodGroupLabel =
+    history.bloodGroup?.trim() || patient.bloodGroup?.trim() || "Unknown";
 
   async function changeStatus(appointment: ApiAppointment, status: ApiAppointment["status"]) {
     setBusyId(appointment.id);
@@ -207,7 +209,7 @@ function PatientDetails() {
               <Avatar label={initials(patient.name)} className="size-14 text-base" />
               <div className="min-w-0">
                 <p className="text-sm font-semibold">
-                  {ageLabel} · {patient.gender}
+                  {ageLabel} · Blood group {bloodGroupLabel} · {patient.gender}
                 </p>
                 <p className="text-xs text-muted-foreground">{patient.phone || "No phone on file"}</p>
                 <div className="mt-3 flex flex-wrap gap-1.5">

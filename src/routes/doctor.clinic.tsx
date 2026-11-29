@@ -11,26 +11,91 @@ import {
   SectionLabel,
   Textarea,
 } from "@/components/ui/primitives";
+import { ClinicLocationMap } from "@/components/doctor/ClinicLocationMap";
 import {
+  doctorClinicApi,
   doctorProfileApi,
   doctorSynthflowApi,
   formatApiError,
+  type ApiClinicKnowledgeBase,
   type ApiDoctorProfile,
   type ClinicSynthflowSettings,
 } from "@/lib/api";
 import {
+  BookOpen,
   Building2,
   CalendarDays,
   Check,
   Copy,
   Languages,
+  MapPin,
   Phone,
   PhoneCall,
+  Plus,
   RefreshCw,
   Sparkles,
   Stethoscope,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+
+type ClinicType = "physical" | "virtual" | "both";
+
+type ClinicHourDay = {
+  day: string;
+  closed: boolean;
+  openTime: string;
+  closeTime: string;
+};
+
+const WEEKDAYS = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+] as const;
+
+const CLINIC_TYPE_OPTIONS: { value: ClinicType; label: string; description: string }[] = [
+  {
+    value: "physical",
+    label: "Physical",
+    description: "In-person visits at a clinic location",
+  },
+  {
+    value: "virtual",
+    label: "Virtual",
+    description: "Telehealth / remote visits only",
+  },
+  {
+    value: "both",
+    label: "Both",
+    description: "In-person and virtual visits",
+  },
+];
+
+/** Suggested insurers for quick selection — none are pre-selected as accepted. */
+const INSURANCE_SUGGESTIONS = [
+  "Aetna",
+  "Blue Cross Blue Shield",
+  "Cigna",
+  "UnitedHealthcare",
+  "Medicare",
+  "Medicaid",
+  "Humana",
+  "Kaiser Permanente",
+] as const;
+
+function emptyClinicHours(): ClinicHourDay[] {
+  return WEEKDAYS.map((day) => ({
+    day,
+    closed: day === "Saturday" || day === "Sunday",
+    openTime: "09:00",
+    closeTime: "17:00",
+  }));
+}
 
 export const Route = createFileRoute("/doctor/clinic")({
   head: () => ({
@@ -68,6 +133,7 @@ function DoctorClinicPage() {
   const [voiceId, setVoiceId] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savingKnowledge, setSavingKnowledge] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [testPhone, setTestPhone] = useState("");
@@ -80,6 +146,26 @@ function DoctorClinicPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const [clinicType, setClinicType] = useState<ClinicType>("physical");
+  const [clinicHours, setClinicHours] = useState<ClinicHourDay[]>(() => emptyClinicHours());
+  const [acceptedInsurance, setAcceptedInsurance] = useState<string[]>([]);
+  const [customInsuranceDraft, setCustomInsuranceDraft] = useState("");
+  const [addressLine1, setAddressLine1] = useState("");
+  const [addressLine2, setAddressLine2] = useState("");
+  const [addressCity, setAddressCity] = useState("");
+  const [addressState, setAddressState] = useState("");
+  const [addressPostalCode, setAddressPostalCode] = useState("");
+  const [addressCountry, setAddressCountry] = useState("");
+  const [latitude, setLatitude] = useState<number | null>(null);
+  const [longitude, setLongitude] = useState<number | null>(null);
+  const [mapsDirectionsUrl, setMapsDirectionsUrl] = useState<string | null>(null);
+  const [directions, setDirections] = useState("");
+  const [services, setServices] = useState<string[]>([]);
+  const [serviceDraft, setServiceDraft] = useState("");
+  const [knowledgeUpdatedAt, setKnowledgeUpdatedAt] = useState<string | null>(null);
+
+  const showAddressFields = clinicType === "physical" || clinicType === "both";
+
   const applySettings = useCallback((next: ClinicSynthflowSettings) => {
     setSettings(next);
     setClinicName(next.clinicName);
@@ -91,22 +177,44 @@ function DoctorClinicPage() {
     setVoiceId(next.agentVoiceId || "");
   }, []);
 
+  const applyKnowledgeBase = useCallback((kb: ApiClinicKnowledgeBase) => {
+    setClinicType(kb.clinicType);
+    setClinicHours(
+      kb.clinicHours?.length ? kb.clinicHours.map((row) => ({ ...row })) : emptyClinicHours(),
+    );
+    setAcceptedInsurance(kb.insuranceProviders ?? []);
+    setAddressLine1(kb.address?.line1 ?? "");
+    setAddressLine2(kb.address?.line2 ?? "");
+    setAddressCity(kb.address?.city ?? "");
+    setAddressState(kb.address?.state ?? "");
+    setAddressPostalCode(kb.address?.postalCode ?? "");
+    setAddressCountry(kb.address?.country ?? "");
+    setLatitude(kb.latitude ?? null);
+    setLongitude(kb.longitude ?? null);
+    setMapsDirectionsUrl(kb.mapsDirectionsUrl ?? null);
+    setDirections(kb.directions ?? "");
+    setServices(kb.availableServices ?? []);
+    setKnowledgeUpdatedAt(kb.updatedAt);
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [synth, profileResult] = await Promise.all([
+      const [synth, profileResult, knowledgeResult] = await Promise.all([
         doctorSynthflowApi.getSynthflow(),
         doctorProfileApi.get().catch(() => null),
+        doctorClinicApi.getKnowledgeBase().catch(() => null),
       ]);
       applySettings(synth.settings);
       if (profileResult?.profile) setProfile(profileResult.profile);
+      if (knowledgeResult?.knowledgeBase) applyKnowledgeBase(knowledgeResult.knowledgeBase);
     } catch (err) {
       setError(formatApiError(err, "Unable to load clinic settings."));
     } finally {
       setLoading(false);
     }
-  }, [applySettings]);
+  }, [applySettings, applyKnowledgeBase]);
 
   useEffect(() => {
     void load();
@@ -131,6 +239,37 @@ function DoctorClinicPage() {
       setError(formatApiError(err, "Unable to save clinic settings."));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function saveKnowledgeBase() {
+    setSavingKnowledge(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await doctorClinicApi.updateKnowledgeBase({
+        clinicType,
+        clinicHours,
+        insuranceProviders: acceptedInsurance,
+        address: {
+          line1: addressLine1,
+          line2: addressLine2,
+          city: addressCity,
+          state: addressState,
+          postalCode: addressPostalCode,
+          country: addressCountry,
+        },
+        latitude,
+        longitude,
+        directions,
+        availableServices: services,
+      });
+      applyKnowledgeBase(result.knowledgeBase);
+      setNotice(result.message || "Clinic knowledge base saved.");
+    } catch (err) {
+      setError(formatApiError(err, "Unable to save clinic knowledge base."));
+    } finally {
+      setSavingKnowledge(false);
     }
   }
 
@@ -336,6 +475,38 @@ function DoctorClinicPage() {
     }
   }
 
+  function updateClinicHour(day: string, patch: Partial<ClinicHourDay>) {
+    setClinicHours((prev) => prev.map((row) => (row.day === day ? { ...row, ...patch } : row)));
+  }
+
+  function toggleInsurance(name: string) {
+    setAcceptedInsurance((prev) =>
+      prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name],
+    );
+  }
+
+  function addCustomInsurance() {
+    const value = customInsuranceDraft.trim();
+    if (!value) return;
+    setAcceptedInsurance((prev) => (prev.includes(value) ? prev : [...prev, value]));
+    setCustomInsuranceDraft("");
+  }
+
+  function removeInsurance(name: string) {
+    setAcceptedInsurance((prev) => prev.filter((item) => item !== name));
+  }
+
+  function addService() {
+    const value = serviceDraft.trim();
+    if (!value) return;
+    setServices((prev) => (prev.includes(value) ? prev : [...prev, value]));
+    setServiceDraft("");
+  }
+
+  function removeService(name: string) {
+    setServices((prev) => prev.filter((item) => item !== name));
+  }
+
   const agentReady = Boolean(settings?.synthflowAgentId);
   const connectionReady = Boolean(settings?.synthflowConfigured && agentReady && settings?.phoneNumber);
 
@@ -505,6 +676,369 @@ function DoctorClinicPage() {
             ) : (
               <EmptyNote>Doctor profile could not be loaded.</EmptyNote>
             )}
+          </Panel>
+
+          {/* Knowledge Base */}
+          <Panel className="space-y-5 border border-sky-100 p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <BookOpen className="size-4 text-blue-600" />
+                  <SectionLabel>Knowledge Base</SectionLabel>
+                </div>
+                <p className="mt-1 text-[12.5px] text-slate-500">
+                  Facts about your clinic type, hours, insurance, location, and services. Separate from
+                  doctor Availability slots. Saved to your clinic account (Synthflow sync comes later).
+                </p>
+                {knowledgeUpdatedAt ? (
+                  <p className="mt-1 font-mono text-[11px] text-slate-400">
+                    Last saved {new Date(knowledgeUpdatedAt).toLocaleString()}
+                  </p>
+                ) : null}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingKnowledge}
+                onClick={() => void saveKnowledgeBase()}
+              >
+                {savingKnowledge ? "Saving…" : "Save knowledge base"}
+              </Button>
+            </div>
+
+            <div className="space-y-3">
+              <Field label="Clinic type" hint="Whether patients visit in person, virtually, or both.">
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {CLINIC_TYPE_OPTIONS.map((option) => {
+                    const selected = clinicType === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        onClick={() => setClinicType(option.value)}
+                        className={cn(
+                          "rounded-xl border px-3.5 py-3 text-left transition",
+                          selected
+                            ? "border-blue-300 bg-sky-50 ring-2 ring-blue-500/15"
+                            : "border-sky-100 bg-white hover:border-sky-200 hover:bg-sky-50/40",
+                        )}
+                      >
+                        <p className="text-[13.5px] font-semibold text-slate-900">{option.label}</p>
+                        <p className="mt-0.5 text-[12px] text-slate-500">{option.description}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </Field>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <p className="text-[12.5px] font-semibold text-slate-800">Clinic hours</p>
+                <p className="mt-0.5 text-[12px] text-slate-500">
+                  Opening and closing times by weekday. Mark a day Closed when the clinic is not open.
+                  This does not change your bookable Availability schedule.
+                </p>
+              </div>
+              <div className="overflow-hidden rounded-xl border border-sky-100">
+                <div className="table-scroll">
+                  <table className="w-full min-w-[640px]">
+                    <thead>
+                      <tr className="border-b border-sky-100 bg-gradient-to-r from-sky-50 to-blue-50/40">
+                        <th className="px-4 py-2.5 text-left">
+                          <SectionLabel className="text-[10.5px]">Day</SectionLabel>
+                        </th>
+                        <th className="px-3 py-2.5 text-left">
+                          <SectionLabel className="text-[10.5px]">Status</SectionLabel>
+                        </th>
+                        <th className="px-3 py-2.5 text-left">
+                          <SectionLabel className="text-[10.5px]">Opens</SectionLabel>
+                        </th>
+                        <th className="px-3 py-2.5 text-left">
+                          <SectionLabel className="text-[10.5px]">Closes</SectionLabel>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {clinicHours.map((row) => (
+                        <tr key={row.day} className="border-b border-slate-100 last:border-b-0">
+                          <td className="px-4 py-3 text-[13px] font-semibold text-slate-800">
+                            {row.day}
+                          </td>
+                          <td className="px-3 py-3">
+                            <label className="inline-flex items-center gap-2 text-[12.5px] text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={row.closed}
+                                onChange={(e) =>
+                                  updateClinicHour(row.day, { closed: e.target.checked })
+                                }
+                                className="size-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500/30"
+                              />
+                              Closed
+                            </label>
+                          </td>
+                          <td className="px-3 py-3">
+                            <Input
+                              type="time"
+                              value={row.openTime}
+                              disabled={row.closed}
+                              onChange={(e) => updateClinicHour(row.day, { openTime: e.target.value })}
+                              className="h-10 max-w-[140px]"
+                            />
+                          </td>
+                          <td className="px-3 py-3">
+                            <Input
+                              type="time"
+                              value={row.closeTime}
+                              disabled={row.closed}
+                              onChange={(e) =>
+                                updateClinicHour(row.day, { closeTime: e.target.value })
+                              }
+                              className="h-10 max-w-[140px]"
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <Field
+                label="Accepted insurance providers"
+                hint="Select common providers and add custom names. Nothing is marked accepted until you choose it."
+              >
+                <div className="flex flex-wrap gap-2">
+                  {INSURANCE_SUGGESTIONS.map((name) => {
+                    const selected = acceptedInsurance.includes(name);
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        onClick={() => toggleInsurance(name)}
+                        className={cn(
+                          "rounded-full px-3 py-1.5 text-[12.5px] font-semibold transition",
+                          selected
+                            ? "bg-blue-600 text-white"
+                            : "border border-sky-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-sky-50",
+                        )}
+                      >
+                        {name}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    value={customInsuranceDraft}
+                    onChange={(e) => setCustomInsuranceDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addCustomInsurance();
+                      }
+                    }}
+                    placeholder="Add a custom insurer…"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!customInsuranceDraft.trim()}
+                    onClick={addCustomInsurance}
+                  >
+                    <Plus className="size-4" />
+                    Add
+                  </Button>
+                </div>
+                {acceptedInsurance.length ? (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {acceptedInsurance.map((name) => (
+                      <span
+                        key={name}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50/70 px-3 py-1 text-[12.5px] font-semibold text-slate-800"
+                      >
+                        {name}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${name}`}
+                          onClick={() => removeInsurance(name)}
+                          className="rounded-full p-0.5 text-slate-500 hover:bg-white hover:text-slate-800"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-3 text-[12.5px] text-muted-foreground">
+                    No insurers selected yet.
+                  </p>
+                )}
+              </Field>
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <MapPin className="size-4 text-blue-600" />
+                <p className="text-[12.5px] font-semibold text-slate-800">Clinic address</p>
+              </div>
+              {showAddressFields ? (
+                <>
+                  <p className="text-[12px] text-slate-500">
+                    Physical location for in-person visits. Address and map pin are optional. Searching a
+                    place can fill the address fields and drop a pin.
+                  </p>
+                  <ClinicLocationMap
+                    latitude={latitude}
+                    longitude={longitude}
+                    onCoordsChange={(coords) => {
+                      setLatitude(coords?.lat ?? null);
+                      setLongitude(coords?.lng ?? null);
+                      setMapsDirectionsUrl(
+                        coords
+                          ? `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}`
+                          : null,
+                      );
+                    }}
+                    onAddressFromPlace={(parts) => {
+                      if (parts.line1) setAddressLine1(parts.line1);
+                      if (parts.line2) setAddressLine2(parts.line2);
+                      if (parts.city) setAddressCity(parts.city);
+                      if (parts.state) setAddressState(parts.state);
+                      if (parts.postalCode) setAddressPostalCode(parts.postalCode);
+                      if (parts.country) setAddressCountry(parts.country);
+                    }}
+                  />
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <Field label="Street address">
+                      <Input
+                        value={addressLine1}
+                        onChange={(e) => setAddressLine1(e.target.value)}
+                        placeholder="Street and number"
+                      />
+                    </Field>
+                    <Field label="Address line 2 (optional)">
+                      <Input
+                        value={addressLine2}
+                        onChange={(e) => setAddressLine2(e.target.value)}
+                        placeholder="Suite, floor, building"
+                      />
+                    </Field>
+                    <Field label="City">
+                      <Input
+                        value={addressCity}
+                        onChange={(e) => setAddressCity(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="State / province">
+                      <Input
+                        value={addressState}
+                        onChange={(e) => setAddressState(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="Postal code">
+                      <Input
+                        value={addressPostalCode}
+                        onChange={(e) => setAddressPostalCode(e.target.value)}
+                      />
+                    </Field>
+                    <Field label="Country">
+                      <Input
+                        value={addressCountry}
+                        onChange={(e) => setAddressCountry(e.target.value)}
+                      />
+                    </Field>
+                  </div>
+                  {mapsDirectionsUrl ? (
+                    <p className="text-[12.5px] text-slate-600">
+                      Patients can open directions after you save:{" "}
+                      <a
+                        href={mapsDirectionsUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-semibold text-blue-700 hover:underline"
+                      >
+                        Google Maps directions
+                      </a>
+                    </p>
+                  ) : null}
+                </>
+              ) : (
+                <p className="rounded-xl border border-dashed border-sky-200 bg-sky-50/30 px-3.5 py-3 text-[12.5px] text-slate-600">
+                  Address and map pin are optional for virtual clinics. Switch clinic type to Physical or
+                  Both to enter a location.
+                </p>
+              )}
+            </div>
+
+            <Field
+              label="Directions"
+              hint="Landmarks, parking notes, or how to find the clinic — helpful for the receptionist."
+            >
+              <Textarea
+                value={directions}
+                onChange={(e) => setDirections(e.target.value)}
+                rows={3}
+                placeholder="e.g. Entrance on the west side, near the pharmacy…"
+              />
+            </Field>
+
+            <div className="space-y-3">
+              <Field
+                label="Available services"
+                hint="Add the services your clinic offers so callers can hear accurate options."
+              >
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    value={serviceDraft}
+                    onChange={(e) => setServiceDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addService();
+                      }
+                    }}
+                    placeholder="e.g. General consultation, Telehealth follow-up…"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!serviceDraft.trim()}
+                    onClick={addService}
+                  >
+                    <Plus className="size-4" />
+                    Add service
+                  </Button>
+                </div>
+                {services.length ? (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {services.map((name) => (
+                      <span
+                        key={name}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-white px-3 py-1 text-[12.5px] font-semibold text-slate-800"
+                      >
+                        {name}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${name}`}
+                          onClick={() => removeService(name)}
+                          className="rounded-full p-0.5 text-slate-500 hover:bg-sky-50 hover:text-slate-800"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-3 text-[12.5px] text-muted-foreground">
+                    No services added yet.
+                  </p>
+                )}
+              </Field>
+            </div>
           </Panel>
 
           {/* Languages & voice */}
@@ -798,7 +1332,7 @@ function DoctorClinicPage() {
               </div>
             </div>
             <p className="text-[12.5px] text-slate-500">
-              Detailed voice-call transcripts and recordings are managed in the admin Voice calls area.
+              Detailed AI receptionist transcripts and recordings are available in Call History.
               Day-to-day clinic activity appears under Activity History.
             </p>
             <Link to="/doctor/activity">

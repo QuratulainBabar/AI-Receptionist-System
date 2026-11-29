@@ -3,6 +3,7 @@ import path from "node:path";
 import type { PatientMedicalRecord } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/AppError.js";
+import { clinicTimeZone } from "../utils/clinic-time.js";
 import { logReportUploaded } from "./activity.service.js";
 import { logReportUploadedForDoctors } from "./notifications.service.js";
 
@@ -33,7 +34,9 @@ export function formatFileSize(bytes: number) {
 }
 
 export function formatRecordDate(date: Date) {
+  // Always clinic timezone — never Node/browser local, or upload/visit dates drift a day.
   return date.toLocaleDateString("en-GB", {
+    timeZone: clinicTimeZone(),
     day: "numeric",
     month: "short",
     year: "numeric",

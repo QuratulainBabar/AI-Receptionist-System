@@ -78,6 +78,35 @@ export function emptyish(value: string | null | undefined) {
   return false;
 }
 
+/** Safe label when Synthflow left `<patient_name>` unresolved or no name was collected. */
+export const FALLBACK_PATIENT_NAME = "Clinic caller";
+
+/** Safe label for clinic UI when visit reason is missing or still a template token. */
+export const FALLBACK_APPOINTMENT_REASON = "General consultation";
+
+/** Default reason stored for AI voice bookings when the agent did not collect one. */
+export const FALLBACK_VOICE_REASON = "Booked via AI voice receptionist";
+
+/** Return a displayable patient name; never returns unresolved `<…>` placeholders. */
+export function resolvedPatientName(
+  value: string | null | undefined,
+  fallback = FALLBACK_PATIENT_NAME,
+) {
+  const trimmed = value?.trim() || "";
+  if (emptyish(trimmed)) return fallback;
+  return trimmed;
+}
+
+/** Return a displayable / storable visit reason; never returns unresolved `<…>` placeholders. */
+export function resolvedAppointmentReason(
+  value: string | null | undefined,
+  fallback = FALLBACK_APPOINTMENT_REASON,
+) {
+  const trimmed = value?.trim() || "";
+  if (emptyish(trimmed)) return fallback;
+  return trimmed;
+}
+
 function pickFirst(fields: Record<string, string>, keys: string[]) {
   for (const key of keys) {
     const direct = fields[key];
@@ -153,6 +182,8 @@ export function extractSynthflowFields(payload: unknown): Record<string, string>
     doctor_name: ["doctor_name", "doctor"],
     slot_id: ["slot_id", "slotid", "appointment_slot_id"],
     reason: ["reason", "visit_reason", "chief_complaint"],
+    age: ["age", "patient_age", "date_of_birth", "dob", "birth_date"],
+    blood_group: ["blood_group", "bloodgroup", "blood_type", "bloodtype"],
     appointment_datetime: ["appointment_datetime", "appointment_time", "datetime"],
   };
 
@@ -174,6 +205,10 @@ export type VoiceBookingFields = {
   doctorName: string;
   slotId: string;
   reason: string;
+  /** Raw age or date-of-birth text from the agent (parsed downstream). */
+  ageOrDob: string;
+  /** Raw blood group text from the agent (parsed downstream). */
+  bloodGroup: string;
   whenHint: Date | null;
   otp: string;
 };
@@ -198,8 +233,9 @@ export function extractVoiceBookingFields(payload: unknown): VoiceBookingFields 
     doctorId: pickFirst(fields, ["doctor_id", "doctorid"]),
     doctorName: pickFirst(fields, ["doctor_name", "doctor"]),
     slotId: slotIsId ? slotIdRaw.trim() : "",
-    reason:
-      pickFirst(fields, ["reason", "visit_reason"]) || "Booked via AI voice receptionist",
+    reason: pickFirst(fields, ["reason", "visit_reason"]) || FALLBACK_VOICE_REASON,
+    ageOrDob: pickFirst(fields, ["age", "patient_age", "date_of_birth", "dob", "birth_date"]),
+    bloodGroup: pickFirst(fields, ["blood_group", "bloodGroup", "blood_type"]),
     whenHint: parseSpokenAppointmentTime(
       [whenText, slotIsId ? "" : slotIdRaw].filter(Boolean).join(" \n "),
     ),

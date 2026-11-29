@@ -82,6 +82,7 @@ const ICON_MAP: Record<string, ReactNode> = {
   Synthflow: <Phone className="size-[18px]" strokeWidth={2} />,
   "My Clinic": <Phone className="size-[18px]" strokeWidth={2} />,
   "Voice calls": <Phone className="size-[18px]" strokeWidth={2} />,
+  "Call History": <Phone className="size-[18px]" strokeWidth={2} />,
   Doctors: <Stethoscope className="size-[18px]" strokeWidth={2} />,
   Subscriptions: <CreditCard className="size-[18px]" strokeWidth={2} />,
   Earnings: <Wallet className="size-[18px]" strokeWidth={2} />,
@@ -682,15 +683,22 @@ export function AppShell({
                             className="mt-1.5 size-2 shrink-0 rounded-full"
                             style={{
                               backgroundColor: note.unread
-                                ? note.kind === "cancelled"
-                                  ? "#EF4444"
-                                  : note.kind === "changed"
-                                    ? "#F59E0B"
-                                    : "#3B82F6"
+                                ? note.kind === "emergency" || note.eventType === "emergency"
+                                  ? "#DC2626"
+                                  : note.kind === "cancelled"
+                                    ? "#EF4444"
+                                    : note.kind === "changed"
+                                      ? "#F59E0B"
+                                      : "#3B82F6"
                                 : "#CBD5E1",
                             }}
                           />
                           <div className="min-w-0 flex-1">
+                            {note.kind === "emergency" || note.eventType === "emergency" ? (
+                              <p className="mb-0.5 text-[10px] font-bold uppercase tracking-wide text-red-700">
+                                Emergency Alert
+                              </p>
+                            ) : null}
                             <p
                               className={cn(
                                 "text-[13px] truncate text-foreground",
@@ -700,7 +708,7 @@ export function AppShell({
                               {note.title}
                             </p>
                             <p className="mt-0.5 text-[12px] text-muted-foreground truncate">
-                              {note.detail}
+                              {note.emergency?.reason || note.detail}
                             </p>
                             <p className="mt-1 font-mono text-[10.5px] text-muted-foreground/80">
                               {note.time}

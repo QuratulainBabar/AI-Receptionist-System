@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
+import { AddAppointmentDialog } from "@/components/doctor/AddAppointmentDialog";
 import { FollowUpDialog } from "@/components/doctor/FollowUpDialog";
 import {
   Badge,
@@ -33,6 +34,7 @@ import {
   X,
   Pencil,
   Trash2,
+  Plus,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -129,20 +131,14 @@ function classifyAppointmentType(appointment: ApiAppointment) {
   return { label: "Consultation", icon: <Stethoscope className="size-4" strokeWidth={2} /> };
 }
 
-function formatDateDisplay(dateStr: string, startsAt: string) {
-  try {
-    const d = new Date(startsAt || dateStr);
-    return {
-      dateLine: d.toLocaleDateString("en-US", {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      }),
-    };
-  } catch {
-    return { dateLine: dateStr };
-  }
+/**
+ * Display the clinic-timezone date label from the API.
+ * Never reformat `startsAt` with the browser local timezone — that shifts the
+ * calendar day (e.g. clinic Fri Oct 16 9 PM → browser Sat Oct 17) while `time`
+ * still shows the clinic clock.
+ */
+function formatDateDisplay(dateStr: string, _startsAt?: string) {
+  return { dateLine: dateStr || "—" };
 }
 
 function isNewAppointment(apt: ApiAppointment) {
@@ -183,6 +179,7 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [followUpFor, setFollowUpFor] = useState<ApiAppointment | null>(null);
   const [editFor, setEditFor] = useState<ApiAppointment | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("All Types");
   const [statusFilter, setStatusFilter] = useState<string>("All Status");
@@ -291,6 +288,14 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
         eyebrow="Appointments"
         title={meta.title}
         description={meta.description}
+        actions={
+          view === "all" ? (
+            <Button onClick={() => setAddOpen(true)}>
+              <Plus className="size-4" />
+              Add Appointment
+            </Button>
+          ) : null
+        }
       />
 
       {error ? (
@@ -357,7 +362,7 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
       ) : (
         <Panel className="overflow-hidden border border-sky-100 p-0">
           <div className="table-scroll">
-            <table className="w-full min-w-[960px] md:min-w-[1080px]">
+            <table className="w-full min-w-[1080px] md:min-w-[1180px]">
               <thead>
                 <tr className="border-b border-sky-100 bg-gradient-to-r from-sky-50 to-blue-50/40">
                   <th className="px-5 py-3.5 text-left">
@@ -402,9 +407,16 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
                             {initials(apt.patientName)}
                           </div>
                           <div className="min-w-0">
-                            <p className="truncate text-[13.5px] font-semibold text-foreground">
-                              {apt.patientName}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="truncate text-[13.5px] font-semibold text-foreground">
+                                {apt.patientName}
+                              </p>
+                              {apt.source === "manual" ? (
+                                <Badge tone="info" className="normal-case tracking-normal">
+                                  Manual
+                                </Badge>
+                              ) : null}
+                            </div>
                             <p className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground">
                               {apt.reference}
                             </p>
@@ -471,11 +483,12 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
                         )}
                       </td>
                       <td className="px-5 py-4 align-middle">
-                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <div className="flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
                           {view === "pending" || (view === "new" && apt.status === "pending") ? (
                             <>
                               <Button
                                 size="sm"
+                                className="shrink-0"
                                 disabled={busyId === apt.id}
                                 onClick={() => void changeStatus(apt, "confirmed")}
                               >
@@ -485,6 +498,7 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
                               <Button
                                 size="sm"
                                 variant="danger"
+                                className="shrink-0"
                                 disabled={busyId === apt.id}
                                 onClick={() => void changeStatus(apt, "cancelled")}
                               >
@@ -497,6 +511,7 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
                             <>
                               <Button
                                 size="sm"
+                                className="shrink-0"
                                 disabled={busyId === apt.id}
                                 onClick={() => void changeStatus(apt, "completed")}
                               >
@@ -505,6 +520,7 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
                               <Button
                                 size="sm"
                                 variant="outline"
+                                className="shrink-0"
                                 disabled={busyId === apt.id}
                                 onClick={() => void changeStatus(apt, "cancelled")}
                               >
@@ -513,7 +529,12 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
                             </>
                           ) : null}
                           {view === "completed" ? (
-                            <Button size="sm" variant="outline" onClick={() => setFollowUpFor(apt)}>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="shrink-0"
+                              onClick={() => setFollowUpFor(apt)}
+                            >
                               Schedule follow-up
                             </Button>
                           ) : null}
@@ -532,7 +553,7 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
                               aria-label="Edit appointment"
                               disabled={busyId === apt.id}
                               onClick={() => setEditFor(apt)}
-                              className="grid size-9 place-items-center rounded-lg border border-sky-200 bg-white text-blue-700 transition-all hover:bg-sky-50 disabled:opacity-40"
+                              className="grid size-9 shrink-0 place-items-center rounded-lg border border-sky-200 bg-white text-blue-700 transition-all hover:bg-sky-50 disabled:opacity-40"
                             >
                               <Pencil className="size-3.5" />
                             </button>
@@ -543,11 +564,15 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
                             aria-label="Delete appointment"
                             disabled={busyId === apt.id}
                             onClick={() => void deleteAppointment(apt)}
-                            className="grid size-9 place-items-center rounded-lg border border-rose-200 bg-white text-rose-600 transition-all hover:bg-rose-50 disabled:opacity-40"
+                            className="grid size-9 shrink-0 place-items-center rounded-lg border border-rose-200 bg-white text-rose-600 transition-all hover:bg-rose-50 disabled:opacity-40"
                           >
                             <Trash2 className="size-3.5" />
                           </button>
-                          <Link to="/doctor/patients/$patientId" params={{ patientId: apt.patientId }}>
+                          <Link
+                            to="/doctor/patients/$patientId"
+                            params={{ patientId: apt.patientId }}
+                            className="shrink-0"
+                          >
                             <Button variant="outline" size="sm">
                               View
                             </Button>
@@ -590,6 +615,20 @@ export function DoctorAppointmentsView({ view }: { view: AppointmentView }) {
           </div>
         </Panel>
       )}
+
+      {addOpen ? (
+        <AddAppointmentDialog
+          onClose={() => setAddOpen(false)}
+          onCreated={(appointment, note, meta) => {
+            setAppointments((current) => [appointment, ...current]);
+            setMessage(note);
+            // Booking always succeeds; surface SMTP failures separately so they stay visible.
+            setError(meta?.emailError || "");
+            setAddOpen(false);
+            setPage(1);
+          }}
+        />
+      ) : null}
 
       {followUpFor ? (
         <FollowUpDialog

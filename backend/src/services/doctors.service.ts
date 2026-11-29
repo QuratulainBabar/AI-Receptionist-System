@@ -9,6 +9,7 @@ import {
   formatClinicTime,
   wallTimeToUtc,
 } from "../utils/clinic-time.js";
+import { getPublicClinicLocation } from "./clinic-knowledge-base.service.js";
 
 type DoctorWithRelations = DoctorProfile & {
   user: User;
@@ -37,6 +38,11 @@ export type PublicDoctor = {
   location: string;
   weeklyHoursSummary: string;
   nextAvailable: string;
+  /** Physical clinic pin from Knowledge Base (optional). */
+  latitude: number | null;
+  longitude: number | null;
+  mapsDirectionsUrl: string | null;
+  clinicKnowledgeAddress: string;
 };
 
 export type PublicSpecialty = {
@@ -82,7 +88,16 @@ function formatNextAvailable(date: Date | null) {
   return `${weekday}, ${time}`;
 }
 
-function toPublicDoctor(profile: DoctorWithRelations, nextSlot: Date | null): PublicDoctor {
+function toPublicDoctor(
+  profile: DoctorWithRelations,
+  nextSlot: Date | null,
+  locationExtras?: {
+    latitude: number | null;
+    longitude: number | null;
+    mapsDirectionsUrl: string | null;
+    clinicKnowledgeAddress: string;
+  },
+): PublicDoctor {
   const weeklyHours = parseWeeklyHours(profile.weeklyHours);
   return {
     id: profile.userId,
@@ -105,6 +120,10 @@ function toPublicDoctor(profile: DoctorWithRelations, nextSlot: Date | null): Pu
     location: profile.location || "",
     weeklyHoursSummary: formatWeeklyHoursSummary(weeklyHours),
     nextAvailable: formatNextAvailable(nextSlot),
+    latitude: locationExtras?.latitude ?? null,
+    longitude: locationExtras?.longitude ?? null,
+    mapsDirectionsUrl: locationExtras?.mapsDirectionsUrl ?? null,
+    clinicKnowledgeAddress: locationExtras?.clinicKnowledgeAddress ?? "",
   };
 }
 
@@ -176,7 +195,42 @@ export async function listDoctors(input: { q?: string; specialtyId?: string }) {
   });
 
   const nextMap = await nextOpenSlotsByDoctorIds(profiles.map((profile) => profile.id));
-  return profiles.map((profile) => toPublicDoctor(profile, nextMap.get(profile.id) ?? null));
+  const knowledgeRows = await prisma.clinicKnowledgeBase.findMany({
+    where: { doctorUserId: { in: profiles.map((profile) => profile.userId) } },
+    select: {
+      doctorUserId: true,
+      clinicType: true,
+      latitude: true,
+      longitude: true,
+      addressLine1: true,
+      addressCity: true,
+      addressState: true,
+      addressCountry: true,
+    },
+  });
+  const knowledgeByDoctor = new Map(knowledgeRows.map((row) => [row.doctorUserId, row]));
+
+  return profiles.map((profile) => {
+    const kb = knowledgeByDoctor.get(profile.userId);
+    const showPin = kb?.clinicType === "physical" || kb?.clinicType === "both";
+    const latitude = showPin ? kb?.latitude ?? null : null;
+    const longitude = showPin ? kb?.longitude ?? null : null;
+    const clinicKnowledgeAddress = kb
+      ? [kb.addressLine1, kb.addressCity, kb.addressState, kb.addressCountry]
+          .map((part) => part?.trim())
+          .filter(Boolean)
+          .join(", ")
+      : "";
+    return toPublicDoctor(profile, nextMap.get(profile.id) ?? null, {
+      latitude,
+      longitude,
+      mapsDirectionsUrl:
+        latitude != null && longitude != null
+          ? `https://www.google.com/maps/dir/?api=1&destination=${latitude},${longitude}`
+          : null,
+      clinicKnowledgeAddress,
+    });
+  });
 }
 
 export async function getDoctorByUserId(userId: string) {
@@ -192,8 +246,16 @@ export async function getDoctorByUserId(userId: string) {
     throw new AppError(404, "Doctor not found");
   }
 
-  const nextMap = await nextOpenSlotsByDoctorIds([profile.id]);
-  return toPublicDoctor(profile, nextMap.get(profile.id) ?? null);
+  const [nextMap, publicLocation] = await Promise.all([
+    nextOpenSlotsByDoctorIds([profile.id]),
+    getPublicClinicLocation(userId),
+  ]);
+  return toPublicDoctor(profile, nextMap.get(profile.id) ?? null, {
+    latitude: publicLocation.latitude,
+    longitude: publicLocation.longitude,
+    mapsDirectionsUrl: publicLocation.mapsDirectionsUrl,
+    clinicKnowledgeAddress: publicLocation.formattedAddress,
+  });
 }
 
 function dateKey(date: Date) {

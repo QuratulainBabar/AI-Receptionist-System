@@ -1,6 +1,7 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/AppError.js";
-import { formatClinicDate, formatClinicTime } from "../utils/clinic-time.js";
+import { civilDateKey, formatClinicDate, formatClinicTime } from "../utils/clinic-time.js";
 import { excludeUnconfirmedVoiceHold, type PublicAppointment } from "./appointments.service.js";
 import { fetchCallRecordingUrl } from "./synthflow.client.js";
 
@@ -96,7 +97,7 @@ function formatTimeLabel(date: Date) {
   return formatClinicTime(date);
 }
 
-function isPlayableRecordingUrl(url: string | null | undefined) {
+export function isPlayableRecordingUrl(url: string | null | undefined) {
   const value = url?.trim() || "";
   if (!/^https?:\/\//i.test(value)) return false;
   try {
@@ -198,32 +199,20 @@ function isPlaceholderFromNumber(value: string) {
   return false;
 }
 
-export async function listVoiceCallsForAdmin(input: {
-  q?: string;
-  limit?: number;
-  /** When true (default), hide placeholder/test caller numbers from admin lists. */
-  excludePlaceholders?: boolean;
-}) {
+export async function listVoiceCallsWhere(
+  where: Prisma.VoiceCallWhereInput | undefined,
+  input: {
+    limit?: number;
+    /** When true (default), hide placeholder/test caller numbers from admin lists. */
+    excludePlaceholders?: boolean;
+  } = {},
+) {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
-  const q = input.q?.trim();
   const excludePlaceholders = input.excludePlaceholders !== false;
-  const fetchLimit = excludePlaceholders ? Math.min(limit * 8, 200) : limit;
+  const fetchLimit = excludePlaceholders ? Math.min(limit * 8, 400) : limit;
 
   const rows = await prisma.voiceCall.findMany({
-    where: q
-      ? {
-          OR: [
-            { fromNumber: { contains: q, mode: "insensitive" } },
-            { toNumber: { contains: q, mode: "insensitive" } },
-            { callerName: { contains: q, mode: "insensitive" } },
-            { summary: { contains: q, mode: "insensitive" } },
-            { patient: { fullName: { contains: q, mode: "insensitive" } } },
-            { patient: { reference: { contains: q, mode: "insensitive" } } },
-            { appointment: { reference: { contains: q, mode: "insensitive" } } },
-            { doctorUser: { fullName: { contains: q, mode: "insensitive" } } },
-          ],
-        }
-      : undefined,
+    where,
     include: voiceCallInclude,
     orderBy: { createdAt: "desc" },
     take: fetchLimit,
@@ -232,6 +221,31 @@ export async function listVoiceCallsForAdmin(input: {
   const mapped = rows.map(mapVoiceCall);
   if (!excludePlaceholders) return mapped.slice(0, limit);
   return mapped.filter((row) => !isPlaceholderFromNumber(row.fromNumber)).slice(0, limit);
+}
+
+export async function listVoiceCallsForAdmin(input: {
+  q?: string;
+  limit?: number;
+  /** When true (default), hide placeholder/test caller numbers from admin lists. */
+  excludePlaceholders?: boolean;
+}) {
+  const q = input.q?.trim();
+  const where = q
+    ? {
+        OR: [
+          { fromNumber: { contains: q, mode: "insensitive" as const } },
+          { toNumber: { contains: q, mode: "insensitive" as const } },
+          { callerName: { contains: q, mode: "insensitive" as const } },
+          { summary: { contains: q, mode: "insensitive" as const } },
+          { patient: { fullName: { contains: q, mode: "insensitive" as const } } },
+          { patient: { reference: { contains: q, mode: "insensitive" as const } } },
+          { appointment: { reference: { contains: q, mode: "insensitive" as const } } },
+          { doctorUser: { fullName: { contains: q, mode: "insensitive" as const } } },
+        ],
+      }
+    : undefined;
+
+  return listVoiceCallsWhere(where, input);
 }
 
 export async function getVoiceCallForAdmin(id: string): Promise<AdminVoiceCallDetail> {
@@ -370,6 +384,8 @@ function mapPublicAppointment(row: {
   mode: string;
   reason: string;
   status: string;
+  source?: string;
+  notes?: string;
   clinic: string;
   fee: string;
   followUpOfId: string | null;
@@ -386,10 +402,13 @@ function mapPublicAppointment(row: {
     patientName: row.patient.fullName,
     date: formatDateLabel(row.startsAt),
     time: formatTimeLabel(row.startsAt),
+    dateKey: civilDateKey(row.startsAt),
     duration: `${row.durationMinutes} min`,
     mode: toPublicMode(row.mode),
     reason: row.reason,
     status: toPublicStatus(row.status),
+    source: row.source === "MANUAL" ? "manual" : "ai_agent",
+    notes: row.notes ?? "",
     clinic: row.clinic,
     fee: row.fee,
     startsAt: row.startsAt.toISOString(),

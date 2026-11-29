@@ -89,6 +89,12 @@ export type AdminVoiceCall = {
   startedAt: string | null;
   endedAt: string | null;
   createdAt: string;
+  /** Present on doctor Call History when a real EmergencyEscalation is linked. */
+  isEmergency?: boolean;
+  emergencyReason?: string | null;
+  emergencyStatus?: string | null;
+  emergencyAlertLabel?: string | null;
+  emergencyNumber?: string | null;
 };
 
 export type AdminVoiceCallDetail = AdminVoiceCall & {
@@ -161,6 +167,10 @@ export type ApiDoctor = {
   location: string;
   weeklyHoursSummary: string;
   nextAvailable: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  mapsDirectionsUrl?: string | null;
+  clinicKnowledgeAddress?: string;
 };
 
 export type ApiWeeklyHourSession = {
@@ -466,10 +476,15 @@ export type ApiAppointment = {
   patientName: string;
   date: string;
   time: string;
+  /** Clinic-timezone civil date `YYYY-MM-DD` when provided by the API. */
+  dateKey?: string;
   duration: string;
   mode: "In clinic" | "Video call";
   reason: string;
   status: "confirmed" | "pending" | "completed" | "cancelled";
+  /** How the visit was booked. Defaults to ai_agent for older records. */
+  source?: "ai_agent" | "manual";
+  notes?: string;
   clinic: string;
   fee: string;
   startsAt: string;
@@ -1239,13 +1254,6 @@ export const adminApi = {
       settings: ClinicSynthflowSettings;
     }>("/api/admin/synthflow/sync", { method: "POST", body: JSON.stringify({}) }, authHeader());
   },
-  sendDemoOtpSms() {
-    return request<{
-      success: boolean;
-      toPhone: string;
-      message: string;
-    }>("/api/admin/synthflow/demo-otp-sms", { method: "POST", body: JSON.stringify({}) }, authHeader());
-  },
 };
 
 export const doctorsApi = {
@@ -1283,6 +1291,66 @@ export const doctorsApi = {
       { method: "GET" },
       authHeader(),
     );
+  },
+};
+
+export type ApiClinicType = "physical" | "virtual" | "both";
+
+export type ApiClinicHourDay = {
+  day: string;
+  closed: boolean;
+  openTime: string;
+  closeTime: string;
+};
+
+export type ApiClinicKnowledgeBase = {
+  clinicType: ApiClinicType;
+  clinicHours: ApiClinicHourDay[];
+  insuranceProviders: string[];
+  address: {
+    line1: string;
+    line2: string;
+    city: string;
+    state: string;
+    postalCode: string;
+    country: string;
+  };
+  latitude: number | null;
+  longitude: number | null;
+  mapsDirectionsUrl: string | null;
+  directions: string;
+  availableServices: string[];
+  updatedAt: string | null;
+};
+
+export type ApiClinicKnowledgeBaseUpdate = {
+  clinicType: ApiClinicType;
+  clinicHours: ApiClinicHourDay[];
+  insuranceProviders: string[];
+  address: ApiClinicKnowledgeBase["address"];
+  latitude: number | null;
+  longitude: number | null;
+  directions: string;
+  availableServices: string[];
+};
+
+export const doctorClinicApi = {
+  getKnowledgeBase() {
+    return request<{ success: boolean; knowledgeBase: ApiClinicKnowledgeBase }>(
+      "/api/doctor/clinic/knowledge-base",
+      { method: "GET" },
+      authHeader(),
+    );
+  },
+  updateKnowledgeBase(body: ApiClinicKnowledgeBaseUpdate) {
+    return request<{
+      success: boolean;
+      knowledgeBase: ApiClinicKnowledgeBase;
+      message?: string;
+    }>("/api/doctor/clinic/knowledge-base", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }, authHeader());
   },
 };
 
@@ -1417,6 +1485,48 @@ export const doctorAppointmentsApi = {
     return request<{ success: boolean; appointment: ApiAppointment }>(
       `/api/doctor/appointments/${appointmentId}`,
       { method: "GET" },
+      authHeader(),
+    );
+  },
+  /** Open slots from the doctor's availability (excludes already booked times). */
+  listAvailableSlots(params?: { from?: string; to?: string }) {
+    const search = new URLSearchParams();
+    if (params?.from) search.set("from", params.from);
+    if (params?.to) search.set("to", params.to);
+    const qs = search.toString();
+    return request<{
+      success: boolean;
+      slots: ApiDoctorSlot[];
+      timezone?: string;
+      nowLocal?: string;
+      todayLocal?: string;
+    }>(
+      `/api/doctor/appointments/available-slots${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+      authHeader(),
+    );
+  },
+  /** Clinic-side manual booking (source recorded as Manual). */
+  create(body: {
+    fullName: string;
+    phone: string;
+    email?: string;
+    age: number;
+    bloodGroup: string;
+    slotId: string;
+    reason: string;
+    notes?: string;
+    status?: "confirmed" | "pending";
+  }) {
+    return request<{
+      success: boolean;
+      appointment: ApiAppointment;
+      message?: string;
+      emailSent?: boolean;
+      emailError?: string | null;
+    }>(
+      "/api/doctor/appointments",
+      { method: "POST", body: JSON.stringify(body) },
       authHeader(),
     );
   },
@@ -1608,15 +1718,26 @@ export const doctorAvailabilityApi = {
   },
 };
 
+export type ApiDoctorNotificationEmergency = {
+  patientName: string;
+  phone: string;
+  reason: string;
+  callTime: string;
+  status: string;
+  alertStatusLabel: string;
+  emergencyNumber: string;
+};
+
 export type ApiDoctorNotification = {
   id: string;
   title: string;
   detail: string;
   time: string;
-  kind: "new" | "changed" | "cancelled";
-  /** booking | cancellation | reschedule | report */
+  kind: "new" | "changed" | "cancelled" | "emergency";
+  /** booking | cancellation | reschedule | report | emergency */
   eventType?: string;
   unread: boolean;
+  emergency?: ApiDoctorNotificationEmergency | null;
 };
 
 /** Fired after the doctor views/marks notifications so AppShell can clear badges. */
@@ -1661,6 +1782,76 @@ export const doctorActivityApi = {
   },
 };
 
+export type ApiDoctorDashboardAppointment = ApiAppointment & {
+  patientAge?: number | null;
+  patientGender?: string;
+};
+
+export type ApiDoctorDashboardInsights = {
+  awaitingConfirmCount: number;
+  followUpNeededCount: number;
+  scheduleConflictCount: number;
+};
+
+export type ApiDoctorDashboardChartPoint = {
+  label: string;
+  value: number;
+};
+
+export type ApiDoctorDashboardConsultationPoint = {
+  label: string;
+  "In-Person": number;
+  Telehealth: number;
+  "Follow-up": number;
+};
+
+export type ApiDoctorDashboardGrowthPoint = {
+  category: string;
+  value: number;
+  color: string;
+};
+
+export type ApiDoctorDashboardStatusPoint = {
+  name: string;
+  value: number;
+  color: string;
+};
+
+export type ApiDoctorDashboardCharts = {
+  appointmentTrends: {
+    week: ApiDoctorDashboardChartPoint[];
+    month: ApiDoctorDashboardChartPoint[];
+    quarter: ApiDoctorDashboardChartPoint[];
+  };
+  patientGrowth: {
+    month: ApiDoctorDashboardGrowthPoint[];
+    lastMonth: ApiDoctorDashboardGrowthPoint[];
+    year: ApiDoctorDashboardGrowthPoint[];
+  };
+  consultationTrends: {
+    week: ApiDoctorDashboardConsultationPoint[];
+    month: ApiDoctorDashboardConsultationPoint[];
+  };
+  appointmentStatus: ApiDoctorDashboardStatusPoint[];
+};
+
+export type ApiDoctorDashboardClinicHealth = {
+  confirmationRatePercent: number | null;
+  noShowRatePercent: number | null;
+  avgWaitMinutes: number | null;
+  patientSatisfaction: { rating: number; reviews: number } | null;
+};
+
+export type ApiDoctorDashboardRecentPatient = {
+  id: string;
+  name: string;
+  age: number | null;
+  gender: string;
+  lastVisit: string;
+  condition: string;
+  isActive: boolean;
+};
+
 export type ApiDoctorDashboard = {
   doctorName: string;
   speciality: string;
@@ -1669,7 +1860,13 @@ export type ApiDoctorDashboard = {
   awaitingConfirmCount: number;
   unreadAlerts: number;
   patientsCount: number;
-  todayAppointments: ApiAppointment[];
+  insights?: ApiDoctorDashboardInsights;
+  charts?: ApiDoctorDashboardCharts;
+  clinicHealth?: ApiDoctorDashboardClinicHealth;
+  recentPatients?: ApiDoctorDashboardRecentPatient[];
+  /** Full appointment list for the schedule date picker. */
+  appointments?: ApiDoctorDashboardAppointment[];
+  todayAppointments: ApiDoctorDashboardAppointment[];
   latestNotifications: ApiDoctorNotification[];
   subscription: ApiSubscription | null;
 };
@@ -1928,6 +2125,34 @@ export type SmsPreferences = {
   recordUploads: boolean;
 };
 
+export type ApiEmergencyCountry = {
+  code: string;
+  name: string;
+  defaultNumber: string;
+};
+
+export type ApiEmergencySettings = {
+  countryCode: string;
+  countryName: string;
+  emergencyNumber: string;
+  alertRecipientUserId: string;
+};
+
+export type ApiEmergencyAlertRecipient = {
+  userId: string;
+  fullName: string;
+  roleLabel: string;
+  kind: "doctor" | "team";
+  phone: string;
+  email: string;
+};
+
+export type ApiEmergencySettingsPayload = {
+  settings: ApiEmergencySettings;
+  countries: ApiEmergencyCountry[];
+  recipients: ApiEmergencyAlertRecipient[];
+};
+
 export const doctorSettingsApi = {
   getSmsPreferences() {
     return request<{ success: boolean; preferences: SmsPreferences }>(
@@ -1943,12 +2168,31 @@ export const doctorSettingsApi = {
       authHeader(),
     );
   },
+  getEmergencySettings() {
+    return request<{ success: boolean } & ApiEmergencySettingsPayload>(
+      "/api/doctor/settings/emergency",
+      { method: "GET" },
+      authHeader(),
+    );
+  },
+  updateEmergencySettings(body: {
+    countryCode: string;
+    emergencyNumber: string;
+    alertRecipientUserId: string;
+  }) {
+    return request<{ success: boolean; message?: string } & ApiEmergencySettingsPayload>(
+      "/api/doctor/settings/emergency",
+      { method: "PUT", body: JSON.stringify(body) },
+      authHeader(),
+    );
+  },
 };
 
 export type ApiDoctorPatient = {
   id: string;
   name: string;
   age: number | null;
+  bloodGroup?: string;
   gender: string;
   reference: string;
   lastVisit: string;
@@ -1981,6 +2225,67 @@ export type ApiDoctorPatientFile = {
   timeline?: ApiPatientTimelineEvent[];
 };
 
+export type DoctorVoiceCall = AdminVoiceCall;
+export type DoctorVoiceCallDetail = AdminVoiceCallDetail;
+
+export const doctorVoiceCallsApi = {
+  list(params?: { q?: string; limit?: number }) {
+    const search = new URLSearchParams();
+    if (params?.q) search.set("q", params.q);
+    if (params?.limit) search.set("limit", String(params.limit));
+    const qs = search.toString();
+    return request<{ success: boolean; calls: DoctorVoiceCall[] }>(
+      `/api/doctor/voice-calls${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+      authHeader(),
+    );
+  },
+  get(callId: string) {
+    return request<{ success: boolean; call: DoctorVoiceCallDetail }>(
+      `/api/doctor/voice-calls/${encodeURIComponent(callId)}`,
+      { method: "GET" },
+      authHeader(),
+    );
+  },
+  sync() {
+    return request<{
+      success: boolean;
+      imported: number;
+      updated: number;
+      skipped: number;
+      totalSeen: number;
+      message?: string;
+    }>("/api/doctor/voice-calls/sync", { method: "POST" }, authHeader());
+  },
+  async getRecordingObjectUrl(callId: string) {
+    const token = authHeader();
+    const headers = withApiHeaders();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+
+    const response = await fetch(
+      `${getApiBaseUrl()}/api/doctor/voice-calls/${encodeURIComponent(callId)}/recording`,
+      {
+        method: "GET",
+        headers,
+      },
+    );
+
+    if (!response.ok) {
+      let message = "Unable to load call recording";
+      try {
+        const body = (await response.json()) as { message?: string };
+        message = body.message || message;
+      } catch {
+        // ignore parse errors
+      }
+      throw new ApiError(response.status, message);
+    }
+
+    const blob = await response.blob();
+    return URL.createObjectURL(blob);
+  },
+};
+
 export const doctorPatientsApi = {
   list(params?: { q?: string }) {
     const search = new URLSearchParams();
@@ -1997,6 +2302,7 @@ export const doctorPatientsApi = {
     phone: string;
     email?: string;
     age?: number | null;
+    bloodGroup?: string;
     gender?: string;
     condition?: string;
   }) {
@@ -2014,6 +2320,7 @@ export const doctorPatientsApi = {
       phone: string;
       email?: string;
       age?: number | null;
+      bloodGroup?: string;
       gender?: string;
       condition?: string;
     },

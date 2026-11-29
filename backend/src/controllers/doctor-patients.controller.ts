@@ -46,6 +46,12 @@ const createPatientBodySchema = z.object({
       (value) => value === null || (Number.isInteger(value) && value >= 1 && value <= 130),
       "Enter a valid age between 1 and 130",
     ),
+  bloodGroup: z
+    .union([
+      z.literal(""),
+      z.enum(["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]),
+    ])
+    .optional(),
   gender: z.string().trim().max(40).optional(),
   condition: z.string().trim().max(200).optional(),
 });
@@ -74,6 +80,7 @@ export async function create(req: Request, res: Response, next: NextFunction) {
       phone: body.phone,
       email: body.email,
       age: body.age ?? null,
+      bloodGroup: body.bloodGroup,
       gender: body.gender,
       condition: body.condition,
     });
@@ -100,6 +107,7 @@ export async function update(req: Request, res: Response, next: NextFunction) {
       phone: body.phone,
       email: body.email,
       age: body.age ?? null,
+      bloodGroup: body.bloodGroup,
       gender: body.gender,
       condition: body.condition,
     });

@@ -1,5 +1,6 @@
 import type { Appointment, PatientActivity, PatientMedicalHistory, PatientMedicalRecord, User } from "@prisma/client";
 import { prisma } from "../lib/prisma.js";
+import { formatClinicDateTime } from "../utils/clinic-time.js";
 
 export type PublicActivity = {
   id: string;
@@ -18,16 +19,7 @@ export const ActivityType = {
 } as const;
 
 function formatActivityTime(date: Date) {
-  return date
-    .toLocaleString("en-GB", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    })
-    .replace(",", "");
+  return formatClinicDateTime(date, "en-GB");
 }
 
 function toPublic(row: PatientActivity): PublicActivity {
@@ -76,7 +68,9 @@ export async function logAppointmentBooked(appointment: Appointment & { doctorUs
     userId: appointment.patientId,
     type: ActivityType.APPOINTMENT_BOOKED,
     label: "Appointment booked",
-    detail: `${appointment.reference} with ${appointment.doctorUser.fullName} via AI receptionist`,
+    detail: `${appointment.reference} with ${appointment.doctorUser.fullName} ${
+      appointment.source === "MANUAL" ? "added manually by the clinic" : "via AI receptionist"
+    }`,
     relatedId: appointment.id,
     occurredAt: appointment.createdAt,
   });

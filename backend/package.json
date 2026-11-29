@@ -13,7 +13,14 @@
     "prisma:studio": "prisma studio",
     "seed": "tsx prisma/seed.ts",
     "ensure:demo": "tsx scripts/ensure-demo-accounts.ts",
-    "ensure:landing-plans": "tsx scripts/ensure-landing-plans.ts"
+    "ensure:landing-plans": "tsx scripts/ensure-landing-plans.ts",
+    "test": "tsx --test src/utils/phone.test.ts src/utils/patient-demographics.test.ts src/services/patient-dedupe.test.ts src/services/voice-demographics.test.ts src/services/doctor-dashboard.test.ts src/services/emergency-escalation.test.ts",
+    "test:phone": "tsx --test src/utils/phone.test.ts",
+    "test:demographics": "tsx --test src/utils/patient-demographics.test.ts",
+    "test:voice-demographics": "tsx --test src/services/voice-demographics.test.ts",
+    "test:patient-dedupe": "tsx --test src/services/patient-dedupe.test.ts",
+    "patients:backfill-phones": "tsx scripts/backfill-patient-phone-identities.ts",
+    "patients:report-duplicates": "tsx scripts/report-duplicate-patients.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

@@ -2,6 +2,11 @@ import type { Appointment, PatientMedicalRecord, User } from "@prisma/client";
 import { excludeUnconfirmedVoiceHold } from "./appointments.service.js";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/AppError.js";
+import {
+  resolvedAppointmentReason,
+  resolvedPatientName,
+} from "./synthflow-fields.service.js";
+import { formatClinicDate, formatClinicDateTime, formatClinicTime } from "../utils/clinic-time.js";
 
 export type PublicDoctorActivity = {
   id: string;
@@ -23,30 +28,11 @@ type ActivityDraft = {
 };
 
 function formatActivityTime(date: Date) {
-  return date
-    .toLocaleString("en-GB", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    })
-    .replace(",", "");
+  return formatClinicDateTime(date, "en-GB");
 }
 
 function formatSlotWhen(date: Date) {
-  const day = date.toLocaleDateString("en-US", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  });
-  const time = date.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
-  return `${day} ${time}`;
+  return `${formatClinicDate(date)} ${formatClinicTime(date)}`;
 }
 
 function toPublic(entry: ActivityDraft): PublicDoctorActivity {
@@ -60,12 +46,13 @@ function toPublic(entry: ActivityDraft): PublicDoctorActivity {
 }
 
 function bookingActivity(appointment: AppointmentWithPatient): ActivityDraft {
-  const reason = appointment.reason.trim() || "General consultation";
+  const reason = resolvedAppointmentReason(appointment.reason);
+  const patientName = resolvedPatientName(appointment.patient.fullName);
   return {
     id: `booking:${appointment.id}`,
     type: "booking",
     label: "New booking received",
-    detail: `${appointment.reference} — ${appointment.patient.fullName} · ${reason}`,
+    detail: `${appointment.reference} — ${patientName} · ${reason}`,
     occurredAt: appointment.createdAt,
   };
 }
@@ -75,7 +62,7 @@ function cancellationActivity(appointment: AppointmentWithPatient): ActivityDraf
     id: `cancellation:${appointment.id}`,
     type: "cancellation",
     label: "Slot released",
-    detail: `APT cancelled — ${appointment.patient.fullName} · ${formatSlotWhen(appointment.startsAt)}`,
+    detail: `APT cancelled — ${resolvedPatientName(appointment.patient.fullName)} · ${formatSlotWhen(appointment.startsAt)}`,
     occurredAt: appointment.updatedAt,
   };
 }
@@ -85,7 +72,7 @@ function visitCompletedActivity(appointment: AppointmentWithPatient): ActivityDr
     id: `visit:${appointment.id}`,
     type: "visit_completed",
     label: "Visit completed",
-    detail: `${appointment.reference} prep notes saved for ${appointment.patient.fullName}`,
+    detail: `${appointment.reference} prep notes saved for ${resolvedPatientName(appointment.patient.fullName)}`,
     occurredAt: appointment.startsAt,
   };
 }
@@ -95,7 +82,7 @@ function reportActivity(record: RecordWithPatient): ActivityDraft {
     id: `report:${record.id}`,
     type: "report",
     label: "Patient report reviewed",
-    detail: `${record.fileName} — ${record.user.fullName}`,
+    detail: `${record.fileName} — ${resolvedPatientName(record.user.fullName)}`,
     occurredAt: record.createdAt,
   };
 }

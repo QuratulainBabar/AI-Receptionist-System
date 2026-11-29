@@ -17,6 +17,16 @@ doctorAppointmentsRouter.use(
   requireDoctorReady,
 );
 
+doctorAppointmentsRouter.post(
+  "/",
+  requireClinicPermission("appointments"),
+  appointmentsController.createManualForDoctor,
+);
+doctorAppointmentsRouter.get(
+  "/available-slots",
+  requireClinicPermission("appointments", "followUps"),
+  appointmentsController.listAvailableSlotsForDoctor,
+);
 doctorAppointmentsRouter.get(
   "/",
   requireClinicPermission("appointments", "followUps"),

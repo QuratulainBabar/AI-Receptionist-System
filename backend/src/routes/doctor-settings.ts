@@ -25,3 +25,5 @@ doctorSettingsRouter.use(
 
 doctorSettingsRouter.get("/sms-preferences", doctorSettingsController.getSmsPreferences);
 doctorSettingsRouter.put("/sms-preferences", doctorSettingsController.updateSmsPreferences);
+doctorSettingsRouter.get("/emergency", doctorSettingsController.getEmergencySettings);
+doctorSettingsRouter.put("/emergency", doctorSettingsController.updateEmergencySettings);

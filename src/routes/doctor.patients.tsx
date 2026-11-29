@@ -547,11 +547,14 @@ function FilterSelect({
   );
 }
 
+const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] as const;
+
 type AddPatientForm = {
   fullName: string;
   phone: string;
   email: string;
   age: string;
+  bloodGroup: string;
   gender: string;
   condition: string;
 };
@@ -561,6 +564,7 @@ const emptyAddPatientForm = (): AddPatientForm => ({
   phone: "",
   email: "",
   age: "",
+  bloodGroup: "",
   gender: "",
   condition: "",
 });
@@ -591,6 +595,7 @@ function PatientFormModal({
         phone: patient.phone || "",
         email: patient.email || "",
         age: patient.age != null ? String(patient.age) : "",
+        bloodGroup: patient.bloodGroup || "",
         gender,
         condition: patient.condition || "",
       });
@@ -620,8 +625,15 @@ function PatientFormModal({
     }
 
     const ageValue = form.age.trim() ? Number(form.age) : null;
-    if (form.age.trim() && (!Number.isFinite(ageValue) || (ageValue ?? 0) < 1)) {
-      setError("Enter a valid age, or leave it blank.");
+    if (
+      form.age.trim() &&
+      (!Number.isFinite(ageValue) || !Number.isInteger(ageValue) || (ageValue ?? 0) < 1 || (ageValue ?? 0) > 130)
+    ) {
+      setError("Enter a valid age between 1 and 130, or leave it blank.");
+      return;
+    }
+    if (form.bloodGroup && !(BLOOD_GROUPS as readonly string[]).includes(form.bloodGroup)) {
+      setError("Select a valid blood group, or leave it blank.");
       return;
     }
 
@@ -630,6 +642,7 @@ function PatientFormModal({
       phone: form.phone.trim(),
       email: form.email.trim() || undefined,
       age: ageValue,
+      bloodGroup: form.bloodGroup || "",
       gender: form.gender.trim() || undefined,
       condition: form.condition.trim() || undefined,
     };
@@ -709,24 +722,39 @@ function PatientFormModal({
             <Field label="Age (optional)">
               <Input
                 value={form.age}
-                onChange={(e) => setField("age", e.target.value)}
+                onChange={(e) => setField("age", e.target.value.replace(/[^\d]/g, "").slice(0, 3))}
                 placeholder="32"
                 inputMode="numeric"
               />
             </Field>
-            <Field label="Gender (optional)">
+            <Field label="Blood group (optional)">
               <select
-                value={form.gender}
-                onChange={(e) => setField("gender", e.target.value)}
+                value={form.bloodGroup}
+                onChange={(e) => setField("bloodGroup", e.target.value)}
                 className="h-11 w-full rounded-xl border border-border bg-card px-3.5 text-[13.5px] text-foreground"
               >
-                <option value="">Select</option>
-                <option value="Female">Female</option>
-                <option value="Male">Male</option>
-                <option value="Other">Other</option>
+                <option value="">Unknown</option>
+                {BLOOD_GROUPS.map((group) => (
+                  <option key={group} value={group}>
+                    {group}
+                  </option>
+                ))}
               </select>
             </Field>
           </div>
+
+          <Field label="Gender (optional)">
+            <select
+              value={form.gender}
+              onChange={(e) => setField("gender", e.target.value)}
+              className="h-11 w-full rounded-xl border border-border bg-card px-3.5 text-[13.5px] text-foreground"
+            >
+              <option value="">Select</option>
+              <option value="Female">Female</option>
+              <option value="Male">Male</option>
+              <option value="Other">Other</option>
+            </select>
+          </Field>
 
           <Field label="Condition / reason (optional)">
             <Input

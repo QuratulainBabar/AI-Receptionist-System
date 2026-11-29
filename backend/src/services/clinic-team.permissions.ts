@@ -197,6 +197,7 @@ export function modulesAllowedByPermissions(permissions: ClinicPermissions): Set
   if (permissions.patients) allowed.add("patients");
   if (permissions.medicalReports) allowed.add("records");
   if (permissions.appointments || permissions.patients) allowed.add("activity");
+  if (permissions.callTranscriptions) allowed.add("calls");
   if (permissions.callTranscriptions || permissions.clinicSettings) allowed.add("synthflow");
   if (permissions.clinicSettings) allowed.add("profile");
   if (permissions.availability) allowed.add("availability");

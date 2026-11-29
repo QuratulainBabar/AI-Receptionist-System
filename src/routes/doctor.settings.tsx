@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { Lock, MessageSquareText, Save, UserRound } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Lock, MessageSquareText, Save, Siren, UserRound } from "lucide-react";
 import { Button, EmptyNote, Field, Input } from "@/components/ui/primitives";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -8,6 +8,8 @@ import {
   doctorProfileApi,
   doctorSettingsApi,
   formatApiError,
+  type ApiEmergencyAlertRecipient,
+  type ApiEmergencyCountry,
   type SmsPreferences,
 } from "@/lib/api";
 import { patchSession } from "@/lib/session";
@@ -16,13 +18,19 @@ export const Route = createFileRoute("/doctor/settings")({
   head: () => ({
     meta: [
       { title: "Settings — Doctor portal" },
-      { name: "description", content: "Manage your account, SMS notifications, and password." },
+      {
+        name: "description",
+        content: "Manage your account, SMS notifications, emergency contacts, and password.",
+      },
     ],
   }),
   component: DoctorSettingsPage,
 });
 
-type Tab = "general" | "notifications" | "security";
+type Tab = "general" | "notifications" | "security" | "emergency";
+
+const SELECT_CLASS =
+  "h-11 w-full rounded-xl border border-border bg-card px-3 text-[13.5px] font-medium text-foreground outline-none focus:ring-2 focus:ring-blue-500/20";
 
 const SMS_OPTIONS: { key: keyof SmsPreferences; title: string; description: string }[] = [
   {
@@ -74,15 +82,31 @@ function DoctorSettingsPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [savingPassword, setSavingPassword] = useState(false);
 
+  const [emergencyCountries, setEmergencyCountries] = useState<ApiEmergencyCountry[]>([]);
+  const [emergencyRecipients, setEmergencyRecipients] = useState<ApiEmergencyAlertRecipient[]>([]);
+  const [emergencyCountryCode, setEmergencyCountryCode] = useState("US");
+  const [emergencyNumber, setEmergencyNumber] = useState("911");
+  const [emergencyRecipientUserId, setEmergencyRecipientUserId] = useState("");
+  const [savingEmergency, setSavingEmergency] = useState(false);
+
+  const selectedEmergencyCountry = useMemo(
+    () =>
+      emergencyCountries.find((country) => country.code === emergencyCountryCode) ||
+      emergencyCountries[0] ||
+      null,
+    [emergencyCountries, emergencyCountryCode],
+  );
+
   useEffect(() => {
     let cancelled = false;
     async function load() {
       setLoading(true);
       setError("");
       try {
-        const [profileResult, smsResult] = await Promise.all([
+        const [profileResult, smsResult, emergencyResult] = await Promise.all([
           doctorProfileApi.get(),
           doctorSettingsApi.getSmsPreferences(),
+          doctorSettingsApi.getEmergencySettings(),
         ]);
         if (cancelled) return;
         const profile = profileResult.profile;
@@ -91,6 +115,11 @@ function DoctorSettingsPage() {
         setPhone(profile.phone || "");
         setIsActive(profile.isActive !== false);
         setSms(smsResult.preferences);
+        setEmergencyCountries(emergencyResult.countries);
+        setEmergencyRecipients(emergencyResult.recipients);
+        setEmergencyCountryCode(emergencyResult.settings.countryCode || "US");
+        setEmergencyNumber(emergencyResult.settings.emergencyNumber || "911");
+        setEmergencyRecipientUserId(emergencyResult.settings.alertRecipientUserId || "");
       } catch (err) {
         if (!cancelled) setError(formatApiError(err, "Unable to load settings."));
       } finally {
@@ -172,6 +201,47 @@ function DoctorSettingsPage() {
     }
   }
 
+  function onEmergencyCountryChange(code: string) {
+    setEmergencyCountryCode(code);
+    const country = emergencyCountries.find((row) => row.code === code);
+    if (country) setEmergencyNumber(country.defaultNumber);
+  }
+
+  async function saveEmergency() {
+    setNotice("");
+    setError("");
+    if (!emergencyCountryCode.trim()) {
+      setError("Select a clinic country.");
+      return;
+    }
+    if (!emergencyNumber.trim()) {
+      setError("Enter an emergency number.");
+      return;
+    }
+    if (!emergencyRecipientUserId.trim()) {
+      setError("Select an emergency alert recipient.");
+      return;
+    }
+    setSavingEmergency(true);
+    try {
+      const result = await doctorSettingsApi.updateEmergencySettings({
+        countryCode: emergencyCountryCode,
+        emergencyNumber: emergencyNumber.trim(),
+        alertRecipientUserId: emergencyRecipientUserId,
+      });
+      setEmergencyCountries(result.countries);
+      setEmergencyRecipients(result.recipients);
+      setEmergencyCountryCode(result.settings.countryCode);
+      setEmergencyNumber(result.settings.emergencyNumber);
+      setEmergencyRecipientUserId(result.settings.alertRecipientUserId);
+      setNotice(result.message || "Emergency settings saved.");
+    } catch (err) {
+      setError(formatApiError(err, "Unable to save emergency settings."));
+    } finally {
+      setSavingEmergency(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-4xl">
       <header className="mb-6">
@@ -179,7 +249,7 @@ function DoctorSettingsPage() {
           Settings
         </h1>
         <p className="mt-1.5 text-[14.5px] text-muted-foreground">
-          Manage your account, SMS notifications, and password.
+          Manage your account, SMS notifications, emergency contacts, and password.
         </p>
       </header>
 
@@ -189,6 +259,7 @@ function DoctorSettingsPage() {
             ["general", "General"],
             ["notifications", "Notifications"],
             ["security", "Security"],
+            ["emergency", "Emergency Settings"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -312,7 +383,7 @@ function DoctorSettingsPage() {
             </Button>
           </div>
         </section>
-      ) : (
+      ) : tab === "security" ? (
         <section className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm sm:p-6">
           <div className="mb-5 flex items-start gap-3">
             <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
@@ -358,6 +429,84 @@ function DoctorSettingsPage() {
             <Button type="button" onClick={() => void savePassword()} disabled={savingPassword} className="rounded-xl">
               <Save className="size-4" strokeWidth={2.2} />
               {savingPassword ? "Saving…" : "Save changes"}
+            </Button>
+          </div>
+        </section>
+      ) : (
+        <section className="rounded-2xl border border-border/80 bg-card p-5 shadow-sm sm:p-6">
+          <div className="mb-5 flex items-start gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
+              <Siren className="size-5" strokeWidth={2.2} />
+            </span>
+            <div>
+              <h2 className="text-[16px] font-bold tracking-tight text-foreground">Emergency Settings</h2>
+              <p className="mt-0.5 text-[13px] text-muted-foreground">
+                Configure the clinic emergency number and who should receive emergency alerts.
+              </p>
+            </div>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Clinic country" required>
+              <select
+                value={emergencyCountryCode}
+                onChange={(event) => onEmergencyCountryChange(event.target.value)}
+                className={SELECT_CLASS}
+              >
+                {emergencyCountries.map((country) => (
+                  <option key={country.code} value={country.code}>
+                    {country.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field
+              label="Emergency number"
+              required
+              hint={
+                selectedEmergencyCountry
+                  ? `Default for ${selectedEmergencyCountry.name} is ${selectedEmergencyCountry.defaultNumber}. You can edit it.`
+                  : "Enter the local emergency services number."
+              }
+            >
+              <Input
+                value={emergencyNumber}
+                onChange={(event) => setEmergencyNumber(event.target.value)}
+                inputMode="tel"
+                placeholder={selectedEmergencyCountry?.defaultNumber || "911"}
+                className="!h-11 !rounded-xl"
+              />
+            </Field>
+            <Field
+              label="Emergency alert recipient"
+              required
+              hint="Clinic doctor and active authorized team members from your clinic records."
+            >
+              <select
+                value={emergencyRecipientUserId}
+                onChange={(event) => setEmergencyRecipientUserId(event.target.value)}
+                className={SELECT_CLASS}
+              >
+                {emergencyRecipients.length === 0 ? (
+                  <option value="">No eligible recipients</option>
+                ) : (
+                  emergencyRecipients.map((recipient) => (
+                    <option key={recipient.userId} value={recipient.userId}>
+                      {recipient.fullName} — {recipient.roleLabel}
+                    </option>
+                  ))
+                )}
+              </select>
+            </Field>
+          </div>
+          <div className="mt-5 flex justify-end">
+            <Button
+              type="button"
+              onClick={() => void saveEmergency()}
+              disabled={savingEmergency || emergencyRecipients.length === 0}
+              className="rounded-xl"
+            >
+              <Save className="size-4" strokeWidth={2.2} />
+              {savingEmergency ? "Saving…" : "Save changes"}
             </Button>
           </div>
         </section>

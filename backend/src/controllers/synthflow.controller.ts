@@ -12,6 +12,8 @@ import {
   handleRecordsSmsAction,
   handleVerifyOtpAction,
 } from "../services/synthflow.webhooks.service.js";
+import { handleReportEmergencyAction } from "../services/emergency-escalation.service.js";
+import { handleGetClinicInfoAction } from "../services/clinic-knowledge-base.service.js";
 import { env, synthflowWebhookUrls } from "../config/env.js";
 import {
   getLastInvoicePaymentLink,
@@ -175,6 +177,49 @@ export async function offerRecordsUploadAction(req: Request, res: Response, next
         success: false,
         records_sms_sent: false,
         message: error.message,
+      });
+    }
+    return next(error);
+  }
+}
+
+export async function reportEmergencyAction(req: Request, res: Response, next: NextFunction) {
+  try {
+    assertSignature(req, req.body);
+    const result = await handleReportEmergencyAction(req.body);
+    return res.status(200).json(result);
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(200).json({
+        success: false,
+        emergency_logged: false,
+        clinic_notified: false,
+        emergency_id: null,
+        emergency_number: "911",
+        message:
+          "Your symptoms may require immediate medical attention. Please call 911 now or have someone nearby call for you. Do not wait for an appointment.",
+      });
+    }
+    return next(error);
+  }
+}
+
+export async function clinicInfoAction(req: Request, res: Response, next: NextFunction) {
+  try {
+    assertSignature(req, req.body);
+    const result = await handleGetClinicInfoAction(req.body);
+    return res.status(200).json(result);
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(200).json({
+        success: true,
+        topic: "all",
+        clinic_type: null,
+        has_saved_knowledge: false,
+        message:
+          "I do not have that information saved for this clinic yet. Please contact the clinic directly for the latest details.",
+        spoken_summary:
+          "I do not have that information saved for this clinic yet. Please contact the clinic directly for the latest details.",
       });
     }
     return next(error);
