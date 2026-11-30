@@ -46,6 +46,19 @@ export type AuthResponse = {
   message?: string;
 };
 
+export type SignupChallengeResponse = {
+  success: boolean;
+  requiresVerification: true;
+  email: string;
+  expiresInSeconds: number;
+  message: string;
+};
+
+/** Password OK → either email OTP challenge, or immediate session (demo accounts). */
+export type LoginChallengeResponse =
+  | SignupChallengeResponse
+  | (AuthResponse & { requiresVerification: false });
+
 export type AdminStats = {
   doctors: number;
   patients: number;
@@ -715,19 +728,43 @@ function authHeader() {
 
 export const authApi = {
   signup(payload: { fullName: string; email: string; password: string; role: "patient" | "doctor" }) {
-    return request<AuthResponse>("/api/auth/signup", {
+    return request<SignupChallengeResponse>("/api/auth/signup", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  verifySignupOtp(payload: { email: string; otp: string }) {
+    return request<AuthResponse>("/api/auth/signup/verify-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  resendSignupOtp(payload: { email: string }) {
+    return request<SignupChallengeResponse>("/api/auth/signup/resend-otp", {
       method: "POST",
       body: JSON.stringify(payload),
     });
   },
   login(payload: { email: string; password: string }) {
-    return request<AuthResponse>("/api/auth/login", {
+    return request<LoginChallengeResponse>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),
     });
   },
   adminLogin(payload: { email: string; password: string }) {
-    return request<AuthResponse>("/api/auth/admin/login", {
+    return request<LoginChallengeResponse>("/api/auth/admin/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  verifyLoginOtp(payload: { email: string; otp: string }) {
+    return request<AuthResponse>("/api/auth/login/verify-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  resendLoginOtp(payload: { email: string }) {
+    return request<LoginChallengeResponse>("/api/auth/login/resend-otp", {
       method: "POST",
       body: JSON.stringify(payload),
     });

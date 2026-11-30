@@ -6,7 +6,11 @@ import { Role } from "@prisma/client";
 export const authRouter = Router();
 
 authRouter.post("/signup", authController.signup);
+authRouter.post("/signup/verify-otp", authController.verifySignupOtp);
+authRouter.post("/signup/resend-otp", authController.resendSignupOtp);
 authRouter.post("/login", authController.login);
+authRouter.post("/login/verify-otp", authController.verifyLoginOtp);
+authRouter.post("/login/resend-otp", authController.resendLoginOtp);
 authRouter.post("/admin/login", authController.adminLogin);
 authRouter.post("/forgot-password", authController.forgotPassword);
 authRouter.post("/reset-password", authController.resetPassword);

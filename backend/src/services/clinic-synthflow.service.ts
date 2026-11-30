@@ -148,7 +148,7 @@ export function stripOutdatedDoctorLists(prompt: string) {
   let next = prompt.replace(/\r\n/g, "\n");
   // Drop boot-time rule prefixes — Sync re-adds the current one-doctor versions.
   next = next.replace(
-    /^(?:OPENING RULE:|FAST RESPONSE RULE(?:[^\n]*):|BOOKING OTP RULE(?:[^\n]*):|RECORDS UPLOAD OFFER RULE:|AVAILABILITY SPEAK RULE(?:[^\n]*):|PHONE APPOINTMENT RULE(?:[^\n]*):)[\s\S]*?(?=\nYou are |\nPRIMARY MISSION:)/,
+    /^(?:OPENING RULE:|FAST RESPONSE RULE(?:[^\n]*):|BOOKING OTP RULE(?:[^\n]*):|APPOINTMENT RESCHEDULING & CANCELLATION RULE:|RECORDS UPLOAD OFFER RULE:|AVAILABILITY SPEAK RULE(?:[^\n]*):|PHONE APPOINTMENT RULE(?:[^\n]*):)[\s\S]*?(?=\nYou are |\nPRIMARY MISSION:)/,
     "",
   );
   next = next.replace(/\n## Specialties[\s\S]*?(?=\n## Fast Booking Protocol|\n## Current roster|\n## Live doctor directory|\n## Clinic doctor|$)/, "\n");

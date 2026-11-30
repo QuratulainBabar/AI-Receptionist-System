@@ -26,6 +26,7 @@ import { doctorSynthflowRouter } from "./routes/doctor-synthflow.js";
 import { doctorVoiceCallsRouter } from "./routes/doctor-voice-calls.js";
 import { clinicTeamRouter } from "./routes/clinic-team.js";
 import { synthflowRouter } from "./routes/synthflow.js";
+import { appointmentManageRouter } from "./routes/appointment-manage.js";
 import {
   doctorRecordRequestsRouter,
   publicRecordUploadsRouter,
@@ -113,6 +114,7 @@ app.use("/api/admin/subscriptions", adminSubscriptionsRouter);
 app.use("/api/doctor/subscription", doctorSubscriptionsRouter);
 app.use("/api/billing", publicBillingRouter);
 app.use("/api/webhooks/synthflow", synthflowRouter);
+app.use("/api/voice/appointment-manage", appointmentManageRouter);
 
 app.use(errorHandler);
 

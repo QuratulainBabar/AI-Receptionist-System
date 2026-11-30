@@ -1,11 +1,12 @@
 import { createFileRoute, Link, redirect, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AuthLayout } from "@/components/layout/AuthLayout";
 import { Button, Field, Input, SectionLabel } from "@/components/ui/primitives";
+import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { authApi, formatApiError } from "@/lib/api";
 import { demoCredentials } from "@/lib/mock-data";
 import { getSession, homeForRole, saveAuth } from "@/lib/session";
-import { Eye, EyeOff, Mail, Lock, ArrowRight } from "lucide-react";
+import { Eye, EyeOff, Mail, Lock, ArrowRight, ShieldCheck } from "lucide-react";
 
 export const Route = createFileRoute("/login")({
   beforeLoad: () => {
@@ -33,24 +34,51 @@ export const Route = createFileRoute("/login")({
   component: LoginPage,
 });
 
+type LoginStep = "credentials" | "verify";
+
 function LoginPage() {
   const navigate = useNavigate();
+  const [step, setStep] = useState<LoginStep>("credentials");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [otp, setOtp] = useState("");
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
   const [loading, setLoading] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [expiresInSeconds, setExpiresInSeconds] = useState(600);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResendCooldown((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
 
   function fill(index: number) {
     const demo = demoCredentials[index]!;
     setEmail(demo.email);
     setPassword(demo.password);
     setError("");
+    setInfo("");
+    setStep("credentials");
+    setOtp("");
   }
 
-  async function submit(event: React.FormEvent) {
+  async function finishLogin(result: { user: Parameters<typeof saveAuth>[0]; token: string }) {
+    saveAuth(result.user, result.token);
+    if (result.user.role === "doctor") {
+      await navigate({ to: "/doctor", search: { checkout: undefined } });
+      return;
+    }
+    await navigate({ to: homeForRole(result.user.role) });
+  }
+
+  async function submitCredentials(event: React.FormEvent) {
     event.preventDefault();
     setError("");
+    setInfo("");
     setLoading(true);
     try {
       const trimmedEmail = email.trim();
@@ -60,17 +88,200 @@ function LoginPage() {
       const result = isAdminDemo
         ? await authApi.adminLogin({ email: trimmedEmail, password })
         : await authApi.login({ email: trimmedEmail, password });
-      saveAuth(result.user, result.token);
-      if (result.user.role === "doctor") {
-        await navigate({ to: "/doctor", search: { checkout: undefined } });
-      } else {
-        await navigate({ to: homeForRole(result.user.role) });
+
+      // Demo Doctor / Demo Super Admin: password only — no OTP step.
+      if ("token" in result && result.token && result.user) {
+        await finishLogin({ user: result.user, token: result.token });
+        return;
       }
+
+      setExpiresInSeconds(result.expiresInSeconds);
+      setResendCooldown(30);
+      setOtp("");
+      setInfo(result.message);
+      setStep("verify");
     } catch (err) {
       setError(formatApiError(err, "Unable to sign in."));
     } finally {
       setLoading(false);
     }
+  }
+
+  async function submitOtp(event: React.FormEvent) {
+    event.preventDefault();
+    setError("");
+    setInfo("");
+
+    if (!/^\d{6}$/.test(otp)) {
+      setError("Enter the 6-digit verification code from your email.");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const result = await authApi.verifyLoginOtp({
+        email: email.trim(),
+        otp,
+      });
+      await finishLogin(result);
+    } catch (err) {
+      setError(formatApiError(err, "Unable to verify the code."));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resendOtp() {
+    setError("");
+    setInfo("");
+    setResendLoading(true);
+    try {
+      const result = await authApi.resendLoginOtp({ email: email.trim() });
+      setExpiresInSeconds(result.expiresInSeconds);
+      setResendCooldown(30);
+      setOtp("");
+      setInfo(result.message);
+    } catch (err) {
+      setError(formatApiError(err, "Unable to resend the verification code."));
+    } finally {
+      setResendLoading(false);
+    }
+  }
+
+  const expiryMinutes = Math.max(1, Math.round(expiresInSeconds / 60));
+
+  if (step === "verify") {
+    return (
+      <AuthLayout
+        title="Verify it's you"
+        footer={
+          <p>
+            Not you?{" "}
+            <button
+              type="button"
+              className="font-bold text-blue-600 transition-colors hover:text-blue-700"
+              onClick={() => {
+                setStep("credentials");
+                setOtp("");
+                setError("");
+                setInfo("");
+              }}
+            >
+              Back to sign in
+            </button>
+          </p>
+        }
+      >
+        <form className="space-y-3" onSubmit={submitOtp} autoComplete="off">
+          <div className="rounded-xl border border-blue-100 bg-blue-50/70 px-3.5 py-3 text-[12.5px] text-slate-600">
+            <p className="flex items-start gap-2">
+              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-blue-600" strokeWidth={2.3} />
+              <span>
+                We sent a 6-digit sign-in code to{" "}
+                <span className="font-semibold text-slate-900">{email.trim()}</span>. It expires in
+                about {expiryMinutes} minute{expiryMinutes === 1 ? "" : "s"}.
+              </span>
+            </p>
+          </div>
+
+          <Field label="Verification code" required>
+            <InputOTP
+              maxLength={6}
+              value={otp}
+              onChange={(value) => setOtp(value.replace(/\D/g, "").slice(0, 6))}
+              containerClassName="justify-between gap-1.5 sm:gap-2"
+            >
+              <InputOTPGroup className="w-full justify-between gap-1.5 sm:gap-2">
+                {Array.from({ length: 6 }).map((_, index) => (
+                  <InputOTPSlot
+                    key={index}
+                    index={index}
+                    className="!h-11 !w-11 !rounded-lg !border !border-input !text-base !font-semibold first:!rounded-lg last:!rounded-lg"
+                  />
+                ))}
+              </InputOTPGroup>
+            </InputOTP>
+          </Field>
+
+          {info ? (
+            <div
+              className="rounded-xl p-4 text-[13px] font-medium"
+              style={{
+                background:
+                  "linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(16, 185, 129, 0.03))",
+                borderLeft: "3px solid #10B981",
+                color: "#047857",
+              }}
+            >
+              {info}
+            </div>
+          ) : null}
+
+          {error ? (
+            <div
+              className="rounded-xl p-4 text-[13px] font-medium"
+              style={{
+                background:
+                  "linear-gradient(135deg, rgba(239, 68, 68, 0.1), rgba(239, 68, 68, 0.03))",
+                borderLeft: "3px solid #EF4444",
+                color: "#DC2626",
+              }}
+            >
+              {error}
+            </div>
+          ) : null}
+
+          <Button
+            type="submit"
+            size="lg"
+            className="!h-10 w-full rounded-lg text-[13px]"
+            disabled={loading || otp.length !== 6}
+          >
+            {loading ? (
+              <span className="flex items-center gap-2">
+                <svg className="animate-spin size-4.5" viewBox="0 0 24 24" fill="none">
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="3"
+                    className="opacity-25"
+                  />
+                  <path
+                    fill="currentColor"
+                    className="opacity-75"
+                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
+                  />
+                </svg>
+                Verifying…
+              </span>
+            ) : (
+              <span className="flex items-center gap-2">
+                Verify and continue
+                <ArrowRight className="size-4.5" strokeWidth={2.3} />
+              </span>
+            )}
+          </Button>
+
+          <div className="pt-1 text-center text-[12.5px] text-muted-foreground">
+            Didn&apos;t get the code?{" "}
+            <button
+              type="button"
+              className="font-bold text-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={resendLoading || resendCooldown > 0}
+              onClick={() => void resendOtp()}
+            >
+              {resendLoading
+                ? "Sending…"
+                : resendCooldown > 0
+                  ? `Resend in ${resendCooldown}s`
+                  : "Resend OTP"}
+            </button>
+          </div>
+        </form>
+      </AuthLayout>
+    );
   }
 
   return (
@@ -88,7 +299,7 @@ function LoginPage() {
         </p>
       }
     >
-      <form className="space-y-2.5" onSubmit={submit}>
+      <form className="space-y-2.5" onSubmit={submitCredentials}>
         <Field label="Email address" required>
           <div className="relative">
             <Mail
@@ -159,9 +370,7 @@ function LoginPage() {
                 </svg>
               </div>
             </div>
-            <span className="text-[13px] font-medium text-muted-foreground">
-              Remember me
-            </span>
+            <span className="text-[13px] font-medium text-muted-foreground">Remember me</span>
           </label>
           <Link
             to="/forgot-password"
@@ -208,7 +417,7 @@ function LoginPage() {
                   d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
                 />
               </svg>
-              Signing in…
+              Checking credentials…
             </span>
           ) : (
             <span className="flex items-center gap-2">

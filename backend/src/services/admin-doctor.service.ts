@@ -229,6 +229,7 @@ export async function createDoctorForAdmin(input: {
       role: Role.DOCTOR,
       reference,
       isActive: input.isActive !== false,
+      emailVerifiedAt: new Date(),
       phone,
     },
   });

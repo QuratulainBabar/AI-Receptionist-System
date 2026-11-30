@@ -9,12 +9,22 @@ import {
   generateUniqueReference,
   hashPassword,
   hashToken,
-  signAccessToken,
   toPrismaRole,
   toPublicUser,
   verifyPassword,
 } from "./auth.helpers.js";
 import { ensureDoctorProfileForUser } from "./doctor-profile.service.js";
+import {
+  resendRegistrationOtp,
+  startRegistration,
+  verifyRegistrationOtp,
+} from "./registration-otp.service.js";
+import {
+  resendLoginOtp,
+  startAdminLoginTwoFactor,
+  startLoginTwoFactor,
+  verifyLoginOtp,
+} from "./login-otp.service.js";
 
 const USER_PHOTO_UPLOAD_ROOT = path.resolve(process.cwd(), "uploads", "user-photos");
 
@@ -29,76 +39,44 @@ function absoluteUserPhotoPath(stored: string) {
   return path.join(getUserPhotoUploadRoot(), value);
 }
 
+/**
+ * Public sign-up: store pending details and email an OTP.
+ * The User account is created only after verifySignupOtp succeeds.
+ * Super Admin / clinic staff cannot be created via this path.
+ */
 export async function signupUser(input: {
   fullName: string;
   email: string;
   password: string;
   role: "patient" | "doctor";
 }) {
-  const existing = await prisma.user.findUnique({ where: { email: input.email } });
-  if (existing) {
-    throw new AppError(409, "An account with this email already exists");
-  }
-
-  const prismaRole = toPrismaRole(input.role);
-  const reference = await generateUniqueReference(prismaRole);
-  const passwordHash = await hashPassword(input.password);
-
-  const user = await prisma.user.create({
-    data: {
-      email: input.email,
-      fullName: input.fullName,
-      passwordHash,
-      role: prismaRole,
-      reference,
-      isActive: true,
-    },
-  });
-
-  if (prismaRole === Role.DOCTOR) {
-    await ensureDoctorProfileForUser(user.id);
-  }
-
-  const token = signAccessToken(user);
-  return { user: toPublicUser(user), token };
+  return startRegistration(input);
 }
 
+export async function verifySignupOtp(input: { email: string; otp: string }) {
+  return verifyRegistrationOtp(input);
+}
+
+export async function resendSignupOtp(input: { email: string }) {
+  return resendRegistrationOtp(input);
+}
+
+/** Password check + email OTP challenge (no JWT until verifyLoginOtp). */
 export async function loginUser(input: { email: string; password: string }) {
-  const user = await prisma.user.findUnique({ where: { email: input.email } });
-  if (!user || user.role === Role.SUPER_ADMIN) {
-    throw new AppError(401, "Invalid email or password");
-  }
-
-  const valid = await verifyPassword(input.password, user.passwordHash);
-  if (!valid) {
-    throw new AppError(401, "Invalid email or password");
-  }
-
-  if (!user.isActive) {
-    throw new AppError(403, "This account has been deactivated. Contact support.");
-  }
-
-  const token = signAccessToken(user);
-  return { user: toPublicUser(user), token };
+  return startLoginTwoFactor(input);
 }
 
+/** Super Admin password check + email OTP challenge. */
 export async function loginAdmin(input: { email: string; password: string }) {
-  const user = await prisma.user.findUnique({ where: { email: input.email } });
-  if (!user || user.role !== Role.SUPER_ADMIN) {
-    throw new AppError(401, "Invalid admin email or password");
-  }
+  return startAdminLoginTwoFactor(input);
+}
 
-  const valid = await verifyPassword(input.password, user.passwordHash);
-  if (!valid) {
-    throw new AppError(401, "Invalid admin email or password");
-  }
+export async function verifyLoginTwoFactor(input: { email: string; otp: string }) {
+  return verifyLoginOtp(input);
+}
 
-  if (!user.isActive) {
-    throw new AppError(403, "This admin account has been deactivated.");
-  }
-
-  const token = signAccessToken(user);
-  return { user: toPublicUser(user), token };
+export async function resendLoginTwoFactor(input: { email: string }) {
+  return resendLoginOtp(input);
 }
 
 export async function requestPasswordReset(email: string) {
@@ -408,6 +386,7 @@ export async function createManagedUser(input: {
       role: prismaRole,
       reference,
       isActive: true,
+      emailVerifiedAt: new Date(),
       phone: "",
     },
   });

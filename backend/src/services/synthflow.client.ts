@@ -452,6 +452,46 @@ If the caller asks "is my appointment confirmed?", say no. The new appointment w
 If has_active_appointment is false, or the previous appointment is Completed or Cancelled, you MUST next call book_appointment with doctor_id, slot_id, patient_name, phone, reason, age (or the spoken DOB text), and blood_group. Do NOT ask for a verification code yet. Do NOT call verify_booking_otp yet.
 Never say a new appointment is booked or confirmed unless verify_booking_otp returns appointment_confirmed true.`;
 
+const APPOINTMENT_RESCHEDULE_CANCEL_RULE = `APPOINTMENT RESCHEDULING & CANCELLATION RULE:
+Use this flow ONLY when the caller wants to reschedule or cancel an EXISTING appointment. Do not use booking OTP, book_appointment, or check_existing_appointment for this flow.
+
+1. PATIENT IDENTIFICATION & VERIFICATION:
+- Ask for the caller's registered email address. WAIT.
+- Identify the patient by that registered email only. Use Patient ID only internally via backend tools — NEVER ask for a phone number or appointment reference for this flow.
+- Call request_manage_otp with the email. Say the response message exactly. Ask them to check email and say the 6-digit code. WAIT.
+- When they give the code, IMMEDIATELY call verify_manage_otp with email and otp. Say the message exactly.
+- Keep the returned session_token for later manage actions. NEVER speak session_token, Patient ID, or internal ids aloud.
+- This manage OTP is SEPARATE from booking OTP and login 2FA. Never mix them.
+- If verification fails or the session expires, restart from request_manage_otp. Do not retrieve or change appointments until verified.
+
+2. EXISTING APPOINTMENT LOOKUP:
+- Only after verify_manage_otp succeeds, call list_manage_appointments with session_token.
+- Say the response message / spoken_summary exactly.
+- If multiple appointments are listed, ask which one they want to manage. NEVER assume.
+- If none are found, say so and stop this flow.
+
+3. APPOINTMENT RESCHEDULING:
+- After the appointment is identified, call list_manage_available_slots with session_token and appointment_id.
+- Offer ONLY dates/times from that response. NEVER invent slots. Do not read slot_id aloud.
+- Ask them to choose a new date and time. WAIT.
+- Repeat the chosen appointment and new date/time, then ask for explicit confirmation. WAIT.
+- Only after they clearly confirm, call reschedule_manage_appointment with session_token, appointment_id, slot_id, and confirmed yes.
+- This updates the EXISTING appointment — never create a new one for reschedule.
+- Confirm success only from the backend message. A confirmation email with previous and new details is sent by the system after success; do not claim email delivery unless the backend says so. Email failure does not undo a successful reschedule.
+
+4. APPOINTMENT CANCELLATION:
+- Identify the exact appointment. Clearly repeat its date and time. Ask for explicit confirmation. WAIT.
+- Only after they clearly confirm, call cancel_manage_appointment with session_token, appointment_id, and confirmed yes.
+- Confirm cancellation only after the backend succeeds. Soft-cancel only — never permanently delete records.
+- A cancellation email is sent by the system after success; do not claim delivery unless confirmed. Email failure does not undo a successful cancel.
+
+5. SECURITY & ERRORS:
+- Never retrieve or modify appointments before successful manage OTP verification.
+- Never invent appointment details or available slots.
+- If the backend rejects an operation, say the appointment was NOT changed.
+- Never claim success without backend confirmation.
+- If they want a NEW booking instead, leave this rule and follow the normal booking / BOOKING OTP flow.`;
+
 const BOOKING_OTP_RULE = `BOOKING OTP RULE — MANDATORY ORDER (never skip a step):
 The appointment is not booked and not confirmed until verify_booking_otp returns appointment_confirmed true.
 After the caller picks a real open time, collect details in this exact order (one question, then WAIT — never combine):
@@ -513,6 +553,8 @@ ${LISTENING_CAPTURE_RULE}
 ${AVAILABILITY_SPEAK_RULE}
 
 ${PHONE_APPOINTMENT_RULE}
+
+${APPOINTMENT_RESCHEDULE_CANCEL_RULE}
 
 ${BOOKING_OTP_RULE}
 
@@ -804,6 +846,208 @@ export async function syncCustomActionWebhookUrls(modelId?: string) {
             name: "doctor_id",
             description: "Clinic doctor_id from the Clinic doctor block",
             example: "cmv4udnmu000074tukvml2t6m",
+          },
+        ],
+      },
+    },
+    {
+      name: "request_manage_otp",
+      url: urls.requestManageOtpAction,
+      prompt:
+        "Call when the caller wants to reschedule or cancel an existing appointment and has given their registered email. Say the response message exactly, then ask them to check email and say the six-digit code. WAIT. This OTP is separate from booking OTP.",
+      message_error:
+        "I could not send the verification code just now. Please say your registered email again.",
+      jsonBody: { email: "<email>" },
+      create: {
+        description:
+          "Send an appointment-management email OTP so the caller can reschedule or cancel an existing visit. Use registered email only — never phone or appointment reference.",
+        jsonBody: { email: "<email>" },
+        variables: [
+          {
+            name: "email",
+            description: "Registered patient email the caller spoke",
+            example: "patient@example.com",
+          },
+        ],
+      },
+    },
+    {
+      name: "resend_manage_otp",
+      url: urls.resendManageOtpAction,
+      prompt:
+        "Call only if the caller did not receive the manage OTP and asked to resend. Say the response message exactly.",
+      message_error: "Please wait a moment, then I can resend the verification code.",
+      jsonBody: { email: "<email>" },
+      create: {
+        description: "Resend the appointment-management email OTP for the registered patient email.",
+        jsonBody: { email: "<email>" },
+        variables: [
+          {
+            name: "email",
+            description: "Registered patient email",
+            example: "patient@example.com",
+          },
+        ],
+      },
+    },
+    {
+      name: "verify_manage_otp",
+      url: urls.verifyManageOtpAction,
+      prompt:
+        "Call immediately when the caller says the six-digit manage OTP. Keep session_token for later manage actions. NEVER speak session_token aloud. Say the response message exactly. If verified is false, restart with request_manage_otp.",
+      message_error:
+        "That verification code did not work. Please request a new code and try again.",
+      jsonBody: { email: "<email>", otp: "<otp>" },
+      create: {
+        description:
+          "Verify the appointment-management email OTP and return a session_token for list/reschedule/cancel actions.",
+        jsonBody: { email: "<email>", otp: "<otp>" },
+        variables: [
+          {
+            name: "email",
+            description: "Registered patient email",
+            example: "patient@example.com",
+          },
+          {
+            name: "otp",
+            description: "Six digits the caller spoke from the manage email",
+            example: "123456",
+          },
+        ],
+      },
+    },
+    {
+      name: "list_manage_appointments",
+      url: urls.listManageAppointmentsAction,
+      prompt:
+        "Call only after verify_manage_otp succeeds. Pass session_token. Say message / spoken_summary exactly. If multiple appointments exist, ask which one to manage — never assume. Never invent appointments.",
+      message_error:
+        "I could not load your appointments. Please verify your email code again.",
+      jsonBody: { session_token: "<session_token>" },
+      create: {
+        description:
+          "List upcoming manageable appointments for the verified manage session. Requires session_token from verify_manage_otp.",
+        jsonBody: { session_token: "<session_token>" },
+        variables: [
+          {
+            name: "session_token",
+            description:
+              "Opaque session token from verify_manage_otp. Never invent. Never speak aloud.",
+            example: "a1b2c3d4e5f6...",
+          },
+        ],
+      },
+    },
+    {
+      name: "list_manage_available_slots",
+      url: urls.listManageSlotsAction,
+      prompt:
+        "Call after the appointment to reschedule is identified. Pass session_token and appointment_id. Say message / spoken_summary exactly. Offer only returned dates/times. Never invent slots. Do not read slot_id aloud.",
+      message_error: "I could not load open times just now. Which appointment should we reschedule?",
+      jsonBody: {
+        session_token: "<session_token>",
+        appointment_id: "<appointment_id>",
+      },
+      create: {
+        description:
+          "Return real open slots for the doctor of the selected appointment. Requires manage session_token.",
+        jsonBody: {
+          session_token: "<session_token>",
+          appointment_id: "<appointment_id>",
+        },
+        variables: [
+          {
+            name: "session_token",
+            description: "Opaque session token from verify_manage_otp. Never speak aloud.",
+            example: "a1b2c3d4e5f6...",
+          },
+          {
+            name: "appointment_id",
+            description: "appointment_id from list_manage_appointments for the chosen visit",
+            example: "cmvappointmentid",
+          },
+        ],
+      },
+    },
+    {
+      name: "reschedule_manage_appointment",
+      url: urls.rescheduleManageAction,
+      prompt:
+        "Call only after the caller explicitly confirms the new date and time. Pass session_token, appointment_id, slot_id from list_manage_available_slots, and confirmed yes. Say the response message exactly. Confirm success only when success is true. Never create a new appointment for reschedule.",
+      message_error: "I could not reschedule that appointment. It was not changed.",
+      jsonBody: {
+        session_token: "<session_token>",
+        appointment_id: "<appointment_id>",
+        slot_id: "<slot_id>",
+        confirmed: "<confirmed>",
+      },
+      create: {
+        description:
+          "Reschedule an existing appointment onto a free slot after explicit caller confirmation. Soft update only.",
+        jsonBody: {
+          session_token: "<session_token>",
+          appointment_id: "<appointment_id>",
+          slot_id: "<slot_id>",
+          confirmed: "<confirmed>",
+        },
+        variables: [
+          {
+            name: "session_token",
+            description: "Opaque session token from verify_manage_otp. Never speak aloud.",
+            example: "a1b2c3d4e5f6...",
+          },
+          {
+            name: "appointment_id",
+            description: "Existing appointment id to update",
+            example: "cmvappointmentid",
+          },
+          {
+            name: "slot_id",
+            description: "Open slot_id from list_manage_available_slots (never invent)",
+            example: "cmvslotid",
+          },
+          {
+            name: "confirmed",
+            description: "yes only after the caller explicitly confirms the new time",
+            example: "yes",
+          },
+        ],
+      },
+    },
+    {
+      name: "cancel_manage_appointment",
+      url: urls.cancelManageAction,
+      prompt:
+        "Call only after repeating the appointment date/time and receiving explicit cancel confirmation. Pass session_token, appointment_id, and confirmed yes. Say the response message exactly. Confirm cancellation only when success is true. Never permanently delete records.",
+      message_error: "I could not cancel that appointment. It was not changed.",
+      jsonBody: {
+        session_token: "<session_token>",
+        appointment_id: "<appointment_id>",
+        confirmed: "<confirmed>",
+      },
+      create: {
+        description:
+          "Soft-cancel an existing appointment after explicit caller confirmation. Requires manage session_token.",
+        jsonBody: {
+          session_token: "<session_token>",
+          appointment_id: "<appointment_id>",
+          confirmed: "<confirmed>",
+        },
+        variables: [
+          {
+            name: "session_token",
+            description: "Opaque session token from verify_manage_otp. Never speak aloud.",
+            example: "a1b2c3d4e5f6...",
+          },
+          {
+            name: "appointment_id",
+            description: "Existing appointment id to cancel",
+            example: "cmvappointmentid",
+          },
+          {
+            name: "confirmed",
+            description: "yes only after the caller explicitly confirms cancellation",
+            example: "yes",
           },
         ],
       },
@@ -1107,7 +1351,7 @@ function stripStaleMultiDoctorPrompt(prompt: string) {
   let next = prompt.replace(/\r\n/g, "\n");
   // Remove any leading rule-prefix block (including RECORDS / MANDATORY ORDER titles).
   next = next.replace(
-    /^(?:OPENING RULE:|FAST RESPONSE RULE(?:[^\n]*):|BOOKING OTP RULE(?:[^\n]*):|RECORDS UPLOAD OFFER RULE:|AVAILABILITY SPEAK RULE(?:[^\n]*):|PHONE APPOINTMENT RULE(?:[^\n]*):)[\s\S]*?(?=\nYou are |\nPRIMARY MISSION:)/,
+    /^(?:OPENING RULE:|FAST RESPONSE RULE(?:[^\n]*):|BOOKING OTP RULE(?:[^\n]*):|APPOINTMENT RESCHEDULING & CANCELLATION RULE:|RECORDS UPLOAD OFFER RULE:|AVAILABILITY SPEAK RULE(?:[^\n]*):|PHONE APPOINTMENT RULE(?:[^\n]*):)[\s\S]*?(?=\nYou are |\nPRIMARY MISSION:)/,
     "",
   );
   next = next.replace(
@@ -1150,7 +1394,9 @@ async function ensurePhoneAppointmentRule(modelId: string) {
   const bodyPrompt = stripStaleMultiDoctorPrompt(prompt);
   // The compact live prompt already carries every rule; prefixing it again duplicates them.
   const bodyHasRules =
-    bodyPrompt.includes("BOOKING OTP RULE") && bodyPrompt.includes("AVAILABILITY SPEAK RULE");
+    bodyPrompt.includes("BOOKING OTP RULE") &&
+    bodyPrompt.includes("AVAILABILITY SPEAK RULE") &&
+    bodyPrompt.includes("APPOINTMENT RESCHEDULING & CANCELLATION RULE");
   let nextPrompt = bodyHasRules
     ? bodyPrompt
     : `${synthflowPromptRulePrefix()}\n\n${bodyPrompt}`.trim();

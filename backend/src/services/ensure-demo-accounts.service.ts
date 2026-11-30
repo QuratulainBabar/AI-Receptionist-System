@@ -3,6 +3,7 @@ import { prisma } from "../lib/prisma.js";
 import { hashPassword } from "./auth.helpers.js";
 
 export const DEMO_DOCTOR_EMAIL = "doctor@example.com";
+export const DEMO_ADMIN_EMAIL = "admin@example.com";
 
 const DEMO_DOCTOR = {
   email: DEMO_DOCTOR_EMAIL,
@@ -12,11 +13,17 @@ const DEMO_DOCTOR = {
 } as const;
 
 const DEMO_ADMIN = {
-  email: "admin@example.com",
+  email: DEMO_ADMIN_EMAIL,
   password: "Admin123",
   fullName: "Super Admin",
   reference: "SA-1001",
 } as const;
+
+/** Published demo logins skip email OTP (cannot receive mail at @example.com). */
+export function isDemoLoginEmail(email: string) {
+  const normalized = email.trim().toLowerCase();
+  return normalized === DEMO_DOCTOR_EMAIL || normalized === DEMO_ADMIN_EMAIL;
+}
 
 /** Demo patient stays removed while the patient portal is paused. */
 const REMOVE_DEMO_EMAILS = ["patient@example.com"] as const;
@@ -40,6 +47,8 @@ export async function ensureDemoAccounts() {
     },
   });
 
+  const verifiedAt = new Date();
+
   const doctor = await prisma.user.upsert({
     where: { email: DEMO_DOCTOR.email },
     update: {
@@ -47,6 +56,7 @@ export async function ensureDemoAccounts() {
       role: Role.DOCTOR,
       reference: DEMO_DOCTOR.reference,
       isActive: true,
+      emailVerifiedAt: verifiedAt,
       fullName: DEMO_DOCTOR.fullName,
     },
     create: {
@@ -55,6 +65,7 @@ export async function ensureDemoAccounts() {
       role: Role.DOCTOR,
       reference: DEMO_DOCTOR.reference,
       isActive: true,
+      emailVerifiedAt: verifiedAt,
       fullName: DEMO_DOCTOR.fullName,
     },
   });
@@ -89,6 +100,7 @@ export async function ensureDemoAccounts() {
       role: Role.SUPER_ADMIN,
       reference: DEMO_ADMIN.reference,
       isActive: true,
+      emailVerifiedAt: verifiedAt,
       fullName: DEMO_ADMIN.fullName,
     },
     create: {
@@ -97,6 +109,7 @@ export async function ensureDemoAccounts() {
       role: Role.SUPER_ADMIN,
       reference: DEMO_ADMIN.reference,
       isActive: true,
+      emailVerifiedAt: verifiedAt,
       fullName: DEMO_ADMIN.fullName,
     },
   });

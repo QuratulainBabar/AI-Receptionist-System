@@ -895,6 +895,8 @@ async function updateAppointmentStatus(
   if (nextStatus === "CANCELLED") {
     await logAppointmentCancelledForDoctor(updated);
     await cancelPendingReminders(updated.id);
+    // Email after DB success — failure must not affect the cancel result.
+    await sendAppointmentCancelledEmail(updated);
   } else if (nextStatus === "COMPLETED" || nextStatus === "PENDING") {
     await cancelPendingReminders(updated.id);
   } else if (nextStatus === "CONFIRMED") {
@@ -918,6 +920,36 @@ export async function updateAppointmentStatusForAdmin(
   statusInput: PublicAppointment["status"],
 ) {
   return updateAppointmentStatus(appointmentId, statusInput);
+}
+
+/** Patient-owned cancel (soft status change — never deletes the row). */
+export async function cancelAppointmentForPatient(appointmentId: string, patientId: string) {
+  const existing = await prisma.appointment.findUnique({ where: { id: appointmentId } });
+  if (!existing || existing.patientId !== patientId) {
+    throw new AppError(404, "Appointment not found");
+  }
+  return updateAppointmentStatus(appointmentId, "cancelled");
+}
+
+/**
+ * Upcoming visits a patient can cancel/reschedule by phone after email OTP.
+ * Excludes unconfirmed voice OTP holds and past / terminal statuses.
+ */
+export async function listUpcomingManageableAppointmentsForPatient(patientId: string) {
+  const now = new Date();
+  const rows = await prisma.appointment.findMany({
+    where: {
+      AND: [
+        { patientId },
+        { status: { in: ["PENDING", "CONFIRMED"] } },
+        { startsAt: { gt: now } },
+        excludeUnconfirmedVoiceHold,
+      ],
+    },
+    include: appointmentInclude,
+    orderBy: { startsAt: "asc" },
+  });
+  return rows.map(toPublicAppointment);
 }
 
 async function rescheduleAppointment(
@@ -989,6 +1021,8 @@ async function rescheduleAppointment(
   await logAppointmentRescheduledForDoctor(updated, previousStartsAt);
   await createMessagesForAppointment(updated);
   await scheduleAppointmentReminders(updated.id);
+  // Email after DB success — failure must not affect the reschedule result.
+  await sendAppointmentRescheduledEmail(updated, previousStartsAt);
 
   return toPublicAppointment(updated);
 }
@@ -1003,6 +1037,19 @@ export async function rescheduleAppointmentForDoctor(
   slotId: string,
 ) {
   return rescheduleAppointment(appointmentId, slotId, { doctorUserId });
+}
+
+/** Patient-owned reschedule — updates the same appointment row onto a free slot. */
+export async function rescheduleAppointmentForPatient(
+  appointmentId: string,
+  patientId: string,
+  slotId: string,
+) {
+  const existing = await prisma.appointment.findUnique({ where: { id: appointmentId } });
+  if (!existing || existing.patientId !== patientId) {
+    throw new AppError(404, "Appointment not found");
+  }
+  return rescheduleAppointment(appointmentId, slotId);
 }
 
 /** Permanently remove an appointment and free its calendar slot. */
@@ -1078,6 +1125,155 @@ function isDeliverablePatientEmail(email: string) {
   if (!value || !value.includes("@")) return false;
   if (value.endsWith("@patients.receptionist.local")) return false;
   return true;
+}
+
+function formatAppointmentWhen(at: Date) {
+  return `${formatClinicDate(at)} at ${formatClinicTime(at)}`;
+}
+
+type AppointmentEmailPeople = {
+  reference: string;
+  clinic: string | null;
+  startsAt: Date;
+  patient: { fullName: string; email: string };
+  doctorUser: { fullName: string };
+};
+
+/**
+ * Patient cancellation notice. Called once from updateAppointmentStatus after DB commit.
+ * Covers voice manage, doctor dashboard, and admin cancel paths. Never throws.
+ */
+async function sendAppointmentCancelledEmail(appointment: AppointmentEmailPeople): Promise<void> {
+  const to = appointment.patient.email?.trim() || "";
+  if (!isDeliverablePatientEmail(to)) {
+    console.log(
+      `[appointments] Cancel email skipped (no deliverable patient email) ref=${appointment.reference}`,
+    );
+    return;
+  }
+
+  const when = formatAppointmentWhen(appointment.startsAt);
+  const zone = clinicTimeZoneLabel(appointment.startsAt);
+  const clinicName = appointment.clinic?.trim() || "Clinic";
+  const patientName = appointment.patient.fullName;
+  const doctorName = appointment.doctorUser.fullName;
+
+  const subject = `Appointment cancelled — ${appointment.reference}`;
+  const text = [
+    `Hello ${patientName},`,
+    "",
+    "Your appointment has been cancelled.",
+    "",
+    `Reference: ${appointment.reference}`,
+    `Patient: ${patientName}`,
+    `Doctor: ${doctorName}`,
+    `Clinic: ${clinicName}`,
+    `Cancelled date & time: ${when} (${zone})`,
+    "",
+    "If this was unexpected or you wish to book again, please contact the clinic.",
+    "",
+    `Thank you,`,
+    clinicName,
+  ].join("\n");
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;line-height:1.5;color:#0f172a">
+      <p>Hello ${escapeHtml(patientName)},</p>
+      <p>Your appointment has been <strong>cancelled</strong>.</p>
+      <table style="border-collapse:collapse;margin:16px 0">
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Reference</td><td><strong>${escapeHtml(appointment.reference)}</strong></td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Patient</td><td>${escapeHtml(patientName)}</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Doctor</td><td>${escapeHtml(doctorName)}</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Clinic</td><td>${escapeHtml(clinicName)}</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Cancelled date &amp; time</td><td>${escapeHtml(when)} (${escapeHtml(zone)})</td></tr>
+      </table>
+      <p style="color:#64748b">If this was unexpected or you wish to book again, please contact the clinic.</p>
+      <p>Thank you,<br/>${escapeHtml(clinicName)}</p>
+    </div>
+  `.trim();
+
+  const delivery = await sendEmail({ to, subject, text, html });
+  if (delivery.ok) {
+    console.log(
+      `[appointments] Cancel email sent → ${to} ref=${appointment.reference} id=${delivery.messageId}`,
+    );
+    return;
+  }
+  console.warn(
+    `[appointments] Cancel email failed → ${to} ref=${appointment.reference}: ${delivery.error}`,
+  );
+}
+
+/**
+ * Patient reschedule notice. Called once from rescheduleAppointment after DB commit.
+ * Covers voice manage, doctor dashboard, and admin reschedule paths. Never throws.
+ */
+async function sendAppointmentRescheduledEmail(
+  appointment: AppointmentEmailPeople,
+  previousStartsAt: Date,
+): Promise<void> {
+  const to = appointment.patient.email?.trim() || "";
+  if (!isDeliverablePatientEmail(to)) {
+    console.log(
+      `[appointments] Reschedule email skipped (no deliverable patient email) ref=${appointment.reference}`,
+    );
+    return;
+  }
+
+  const previousWhen = formatAppointmentWhen(previousStartsAt);
+  const newWhen = formatAppointmentWhen(appointment.startsAt);
+  const previousZone = clinicTimeZoneLabel(previousStartsAt);
+  const newZone = clinicTimeZoneLabel(appointment.startsAt);
+  const clinicName = appointment.clinic?.trim() || "Clinic";
+  const patientName = appointment.patient.fullName;
+  const doctorName = appointment.doctorUser.fullName;
+
+  const subject = `Appointment rescheduled — ${appointment.reference}`;
+  const text = [
+    `Hello ${patientName},`,
+    "",
+    "Your appointment has been rescheduled.",
+    "",
+    `Reference: ${appointment.reference}`,
+    `Patient: ${patientName}`,
+    `Doctor: ${doctorName}`,
+    `Clinic: ${clinicName}`,
+    `Previous date & time: ${previousWhen} (${previousZone})`,
+    `New date & time: ${newWhen} (${newZone})`,
+    "",
+    "Please arrive (or join) at the new time. Contact the clinic if you need further changes.",
+    "",
+    `Thank you,`,
+    clinicName,
+  ].join("\n");
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;line-height:1.5;color:#0f172a">
+      <p>Hello ${escapeHtml(patientName)},</p>
+      <p>Your appointment has been <strong>rescheduled</strong>.</p>
+      <table style="border-collapse:collapse;margin:16px 0">
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Reference</td><td><strong>${escapeHtml(appointment.reference)}</strong></td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Patient</td><td>${escapeHtml(patientName)}</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Doctor</td><td>${escapeHtml(doctorName)}</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Clinic</td><td>${escapeHtml(clinicName)}</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">Previous date &amp; time</td><td>${escapeHtml(previousWhen)} (${escapeHtml(previousZone)})</td></tr>
+        <tr><td style="padding:4px 12px 4px 0;color:#64748b">New date &amp; time</td><td><strong>${escapeHtml(newWhen)} (${escapeHtml(newZone)})</strong></td></tr>
+      </table>
+      <p style="color:#64748b">Please arrive (or join) at the new time. Contact the clinic if you need further changes.</p>
+      <p>Thank you,<br/>${escapeHtml(clinicName)}</p>
+    </div>
+  `.trim();
+
+  const delivery = await sendEmail({ to, subject, text, html });
+  if (delivery.ok) {
+    console.log(
+      `[appointments] Reschedule email sent → ${to} ref=${appointment.reference} id=${delivery.messageId}`,
+    );
+    return;
+  }
+  console.warn(
+    `[appointments] Reschedule email failed → ${to} ref=${appointment.reference}: ${delivery.error}`,
+  );
 }
 
 /** Send a real SMTP confirmation for a clinic-created (manual) appointment. Never throws. */

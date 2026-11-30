@@ -21,6 +21,16 @@ synthflowRouter.post("/actions/records-sms", synthflowController.recordsSmsActio
 synthflowRouter.post("/actions/offer-records-upload", synthflowController.offerRecordsUploadAction);
 synthflowRouter.post("/actions/report-emergency", synthflowController.reportEmergencyAction);
 synthflowRouter.post("/actions/clinic-info", synthflowController.clinicInfoAction);
+synthflowRouter.post("/actions/request-manage-otp", synthflowController.requestManageOtpAction);
+synthflowRouter.post("/actions/resend-manage-otp", synthflowController.resendManageOtpAction);
+synthflowRouter.post("/actions/verify-manage-otp", synthflowController.verifyManageOtpAction);
+synthflowRouter.post(
+  "/actions/list-manage-appointments",
+  synthflowController.listManageAppointmentsAction,
+);
+synthflowRouter.post("/actions/list-manage-slots", synthflowController.listManageSlotsAction);
+synthflowRouter.post("/actions/reschedule-manage", synthflowController.rescheduleManageAction);
+synthflowRouter.post("/actions/cancel-manage", synthflowController.cancelManageAction);
 
 /** Helper for operators — returns the complete webhook URLs for this environment */
 synthflowRouter.get("/urls", synthflowController.urls);

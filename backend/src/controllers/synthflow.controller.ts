@@ -12,6 +12,15 @@ import {
   handleRecordsSmsAction,
   handleVerifyOtpAction,
 } from "../services/synthflow.webhooks.service.js";
+import {
+  handleCancelManageAppointmentAction,
+  handleListManageAppointmentsAction,
+  handleListManageAvailableSlotsAction,
+  handleRequestManageOtpAction,
+  handleResendManageOtpAction,
+  handleRescheduleManageAppointmentAction,
+  handleVerifyManageOtpAction,
+} from "../services/appointment-manage-synthflow.service.js";
 import { handleReportEmergencyAction } from "../services/emergency-escalation.service.js";
 import { handleGetClinicInfoAction } from "../services/clinic-knowledge-base.service.js";
 import { env, synthflowWebhookUrls } from "../config/env.js";
@@ -226,13 +235,70 @@ export async function clinicInfoAction(req: Request, res: Response, next: NextFu
   }
 }
 
+async function manageAction(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  handler: (body: unknown) => Promise<Record<string, unknown>>,
+) {
+  try {
+    assertSignature(req, req.body);
+    const result = await handler(req.body);
+    return res.status(200).json(result);
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(200).json({ success: false, message: error.message });
+    }
+    return next(error);
+  }
+}
+
+export async function requestManageOtpAction(req: Request, res: Response, next: NextFunction) {
+  return manageAction(req, res, next, handleRequestManageOtpAction);
+}
+
+export async function resendManageOtpAction(req: Request, res: Response, next: NextFunction) {
+  return manageAction(req, res, next, handleResendManageOtpAction);
+}
+
+export async function verifyManageOtpAction(req: Request, res: Response, next: NextFunction) {
+  return manageAction(req, res, next, handleVerifyManageOtpAction);
+}
+
+export async function listManageAppointmentsAction(req: Request, res: Response, next: NextFunction) {
+  return manageAction(req, res, next, handleListManageAppointmentsAction);
+}
+
+export async function listManageSlotsAction(req: Request, res: Response, next: NextFunction) {
+  return manageAction(req, res, next, handleListManageAvailableSlotsAction);
+}
+
+export async function rescheduleManageAction(req: Request, res: Response, next: NextFunction) {
+  return manageAction(req, res, next, handleRescheduleManageAppointmentAction);
+}
+
+export async function cancelManageAction(req: Request, res: Response, next: NextFunction) {
+  return manageAction(req, res, next, handleCancelManageAppointmentAction);
+}
+
 export async function urls(_req: Request, res: Response) {
+  const webhooks = synthflowWebhookUrls();
   return res.json({
     success: true,
-    webhooks: synthflowWebhookUrls(),
+    webhooks,
     pasteIntoSynthflow: {
-      inboundWebhookUrl: synthflowWebhookUrls().inbound,
-      dataWebhookUrl: synthflowWebhookUrls().data,
+      inboundWebhookUrl: webhooks.inbound,
+      dataWebhookUrl: webhooks.data,
+    },
+    /** Manual Synthflow custom-action URLs (Chunk 4 appointment manage). */
+    appointmentManageActions: {
+      request_manage_otp: webhooks.requestManageOtpAction,
+      resend_manage_otp: webhooks.resendManageOtpAction,
+      verify_manage_otp: webhooks.verifyManageOtpAction,
+      list_manage_appointments: webhooks.listManageAppointmentsAction,
+      list_manage_available_slots: webhooks.listManageSlotsAction,
+      reschedule_manage_appointment: webhooks.rescheduleManageAction,
+      cancel_manage_appointment: webhooks.cancelManageAction,
     },
   });
 }

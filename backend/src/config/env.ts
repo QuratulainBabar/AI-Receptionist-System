@@ -23,10 +23,18 @@ const envSchema = z.object({
     .transform((v) => v === "true"),
   /** Booking OTP / demo code validity window (default 10 minutes for voice calls). */
   OTP_TTL_SECONDS: z.coerce.number().int().min(30).max(900).default(600),
+  /** Public signup email OTP lifetime (independent of booking OTP). */
+  REGISTRATION_OTP_TTL_SECONDS: z.coerce.number().int().min(60).max(1800).default(600),
+  /** Login / admin-login email 2FA OTP lifetime (independent of booking + signup OTP). */
+  LOGIN_OTP_TTL_SECONDS: z.coerce.number().int().min(60).max(1800).default(600),
+  /** Appointment manage (cancel/reschedule) email OTP lifetime. */
+  APPOINTMENT_MANAGE_OTP_TTL_SECONDS: z.coerce.number().int().min(60).max(1800).default(600),
+  /** Session lifetime after manage OTP verify (seconds). */
+  APPOINTMENT_MANAGE_SESSION_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
   STRIPE_SECRET_KEY: z.string().optional().default("").transform((v) => v.trim()),
   STRIPE_PUBLISHABLE_KEY: z.string().optional().default("").transform((v) => v.trim()),
   STRIPE_WEBHOOK_SECRET: z.string().optional().default("").transform((v) => v.trim()),
-  /** Outbound email (medical-records upload links). */
+  /** Outbound email (appointment confirmations, registration OTP, etc.). */
   SMTP_HOST: z.string().optional().default("").transform((v) => v.trim()),
   SMTP_PORT: z.coerce.number().int().default(587),
   SMTP_USER: z.string().optional().default("").transform((v) => v.trim()),
@@ -74,5 +82,12 @@ export function synthflowWebhookUrls(baseUrl = env.PUBLIC_API_URL) {
     offerRecordsUploadAction: `${root}/api/webhooks/synthflow/actions/offer-records-upload`,
     reportEmergencyAction: `${root}/api/webhooks/synthflow/actions/report-emergency`,
     clinicInfoAction: `${root}/api/webhooks/synthflow/actions/clinic-info`,
+    requestManageOtpAction: `${root}/api/webhooks/synthflow/actions/request-manage-otp`,
+    resendManageOtpAction: `${root}/api/webhooks/synthflow/actions/resend-manage-otp`,
+    verifyManageOtpAction: `${root}/api/webhooks/synthflow/actions/verify-manage-otp`,
+    listManageAppointmentsAction: `${root}/api/webhooks/synthflow/actions/list-manage-appointments`,
+    listManageSlotsAction: `${root}/api/webhooks/synthflow/actions/list-manage-slots`,
+    rescheduleManageAction: `${root}/api/webhooks/synthflow/actions/reschedule-manage`,
+    cancelManageAction: `${root}/api/webhooks/synthflow/actions/cancel-manage`,
   };
 }

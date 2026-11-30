@@ -128,11 +128,16 @@ model User {
   role         Role
   reference    String   @unique
   isActive          Boolean  @default(true)
+  /** Set when the account email was verified (public signup OTP or admin/demo provisioning). */
+  emailVerifiedAt   DateTime?
   stripeCustomerId  String?  @unique
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
   passwordResetTokens  PasswordResetToken[]
+  loginOtps            LoginOtp[]
+  appointmentManageOtps AppointmentManageOtp[]
+  appointmentManageSessions AppointmentManageSession[]
   doctorProfile        DoctorProfile?
   patientAppointments  Appointment[] @relation("PatientAppointments")
   doctorAppointments   Appointment[] @relation("DoctorAppointments")
@@ -193,6 +198,82 @@ model PasswordResetToken {
 
   @@index([userId])
   @@map("password_reset_tokens")
+}
+
+/**
+ * Pending public signup awaiting email OTP. Account User rows are created only after verify.
+ * role is restricted to PATIENT | DOCTOR in application code (never SUPER_ADMIN).
+ */
+model RegistrationOtp {
+  id           String    @id @default(cuid())
+  email        String
+  fullName     String
+  passwordHash String
+  role         Role
+  codeHash     String
+  expiresAt    DateTime
+  usedAt       DateTime?
+  attempts     Int       @default(0)
+  createdAt    DateTime  @default(now())
+
+  @@index([email, createdAt])
+  @@index([expiresAt])
+  @@map("registration_otps")
+}
+
+/** Login / admin-login email 2FA. Separate from registration and booking OTPs. */
+model LoginOtp {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email     String
+  codeHash  String
+  expiresAt DateTime
+  usedAt    DateTime?
+  attempts  Int       @default(0)
+  createdAt DateTime  @default(now())
+
+  @@index([email, createdAt])
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+  @@map("login_otps")
+}
+
+/**
+ * Email OTP for phone/voice appointment manage (cancel/reschedule).
+ * Separate from booking OTP, registration OTP, and login 2FA.
+ */
+model AppointmentManageOtp {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email     String
+  codeHash  String
+  expiresAt DateTime
+  usedAt    DateTime?
+  attempts  Int       @default(0)
+  createdAt DateTime  @default(now())
+
+  @@index([email, createdAt])
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+  @@map("appointment_manage_otps")
+}
+
+/** Short-lived session after manage OTP verify. Required for list/cancel/reschedule. */
+model AppointmentManageSession {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email     String
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+  @@map("appointment_manage_sessions")
 }
 
 model Specialty {

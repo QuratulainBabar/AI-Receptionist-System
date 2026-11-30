@@ -11,6 +11,7 @@ import {
   SectionLabel,
   Textarea,
 } from "@/components/ui/primitives";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ClinicLocationMap } from "@/components/doctor/ClinicLocationMap";
 import {
   doctorClinicApi,
@@ -38,6 +39,21 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+
+type ClinicPageTab =
+  | "general"
+  | "knowledge"
+  | "languages"
+  | "ai-receptionist"
+  | "voice-calling";
+
+const CLINIC_PAGE_TABS: { value: ClinicPageTab; label: string }[] = [
+  { value: "general", label: "General" },
+  { value: "knowledge", label: "Knowledge Base" },
+  { value: "languages", label: "Languages & Voice" },
+  { value: "ai-receptionist", label: "AI Receptionist" },
+  { value: "voice-calling", label: "Voice & Calling" },
+];
 
 type ClinicType = "physical" | "virtual" | "both";
 
@@ -163,6 +179,7 @@ function DoctorClinicPage() {
   const [services, setServices] = useState<string[]>([]);
   const [serviceDraft, setServiceDraft] = useState("");
   const [knowledgeUpdatedAt, setKnowledgeUpdatedAt] = useState<string | null>(null);
+  const [clinicTab, setClinicTab] = useState<ClinicPageTab>("general");
 
   const showAddressFields = clinicType === "physical" || clinicType === "both";
 
@@ -590,6 +607,24 @@ function DoctorClinicPage() {
             </div>
           </Panel>
 
+          <Tabs
+            value={clinicTab}
+            onValueChange={(value) => setClinicTab(value as ClinicPageTab)}
+            className="space-y-4"
+          >
+            <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-sky-100 bg-transparent p-0 text-slate-500">
+              {CLINIC_PAGE_TABS.map((tab) => (
+                <TabsTrigger
+                  key={tab.value}
+                  value={tab.value}
+                  className="rounded-none border-b-2 border-transparent bg-transparent px-3 py-2.5 text-[13px] font-semibold shadow-none data-[state=active]:border-blue-600 data-[state=active]:bg-transparent data-[state=active]:text-blue-700 data-[state=active]:shadow-none"
+                >
+                  {tab.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+
+          <TabsContent value="general" className="mt-0 space-y-5 focus-visible:ring-0">
           {/* General */}
           <Panel className="space-y-4 border border-sky-100 p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -677,7 +712,9 @@ function DoctorClinicPage() {
               <EmptyNote>Doctor profile could not be loaded.</EmptyNote>
             )}
           </Panel>
+          </TabsContent>
 
+          <TabsContent value="knowledge" className="mt-0 space-y-5 focus-visible:ring-0">
           {/* Knowledge Base */}
           <Panel className="space-y-5 border border-sky-100 p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1040,7 +1077,9 @@ function DoctorClinicPage() {
               </Field>
             </div>
           </Panel>
+          </TabsContent>
 
+          <TabsContent value="languages" className="mt-0 space-y-5 focus-visible:ring-0">
           {/* Languages & voice */}
           <Panel className="space-y-4 border border-sky-100 p-5">
             <div className="flex items-center gap-2">
@@ -1081,7 +1120,9 @@ function DoctorClinicPage() {
               {saving ? "Saving…" : "Save language & voice"}
             </Button>
           </Panel>
+          </TabsContent>
 
+          <TabsContent value="ai-receptionist" className="mt-0 space-y-5 focus-visible:ring-0">
           {/* AI Agent */}
           <Panel className="space-y-4 border border-sky-100 p-5">
             <div className="flex items-center gap-2">
@@ -1198,7 +1239,9 @@ function DoctorClinicPage() {
               </Button>
             </div>
           </Panel>
+          </TabsContent>
 
+          <TabsContent value="voice-calling" className="mt-0 space-y-5 focus-visible:ring-0">
           {/* Voice & calling / connection */}
           <Panel className="space-y-4 border border-sky-100 p-5">
             <div className="flex items-center gap-2">
@@ -1341,6 +1384,8 @@ function DoctorClinicPage() {
               </Button>
             </Link>
           </Panel>
+          </TabsContent>
+          </Tabs>
         </div>
       )}
     </>
